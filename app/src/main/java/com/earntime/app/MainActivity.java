@@ -211,8 +211,7 @@ public final class MainActivity extends Activity {
             row.setTag((appLabel + " " + pkg).toLowerCase(java.util.Locale.ROOT));
             LinearLayout.LayoutParams lp = matchWrap(); lp.bottomMargin = dp(7); rows.addView(row, lp);
             ImageView appIcon = new ImageView(this);
-            try { appIcon.setImageDrawable(getPackageManager().getApplicationIcon(info)); }
-            catch (PackageManager.NameNotFoundException ignored) { appIcon.setImageResource(R.drawable.ic_app_placeholder); }
+            appIcon.setImageDrawable(getPackageManager().getApplicationIcon(info));
             LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(42), dp(42));
             iconLp.rightMargin = dp(10); row.addView(appIcon, iconLp);
             TextView name = text(appLabel, 15, Color.WHITE, true);
