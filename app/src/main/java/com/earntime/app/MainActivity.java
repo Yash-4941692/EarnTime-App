@@ -6,12 +6,16 @@ import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.Editable;
 import android.text.TextWatcher;
@@ -20,6 +24,7 @@ import android.view.View;
 import android.view.accessibility.AccessibilityManager;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -31,25 +36,46 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 
+/** Native EarnTime dashboard with separate Home, Apps, Insights, and Settings pages. */
 public final class MainActivity extends Activity {
+    private static final String TAB_HOME = "home";
+    private static final String TAB_APPS = "apps";
+    private static final String TAB_INSIGHTS = "insights";
+    private static final String TAB_SETTINGS = "settings";
+
+    private final int bg = Color.rgb(9, 14, 25);
+    private final int surface = Color.rgb(19, 28, 45);
+    private final int surfaceLight = Color.rgb(27, 39, 59);
+    private final int muted = Color.rgb(155, 170, 195);
+    private final int white = Color.rgb(245, 248, 255);
+    private final int mint = Color.rgb(114, 232, 190);
+    private final int blue = Color.rgb(126, 174, 255);
+    private final int gold = Color.rgb(255, 201, 115);
+
     private EarnTimeStore store;
-    private boolean showingApps;
+    private String currentTab = TAB_HOME;
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private TextView balanceValue;
     private TextView todayValue;
     private TextView streakValue;
     private TextView xpValue;
     private TextView categoryBalanceValue;
+    private ProgressRing balanceRing;
+    private ProgressLine dailyProgress;
+    private TextView dailyProgressText;
+    private int draftStudyMinutes;
+    private int draftBreakMinutes;
+    private TextView draftStudyValue;
+    private TextView draftBreakValue;
+    private TextView ratioPreview;
+    private Button saveRatioButton;
+
     private final Runnable uiTicker = new Runnable() {
         @Override public void run() {
             updateLiveValues();
             uiHandler.postDelayed(this, 1000L);
         }
     };
-    private final int navy = Color.rgb(13, 20, 36);
-    private final int card = Color.rgb(25, 36, 57);
-    private final int muted = Color.rgb(179, 193, 215);
-    private final int accent = Color.rgb(117, 225, 181);
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -69,192 +95,475 @@ public final class MainActivity extends Activity {
         super.onPause();
     }
 
+    @Override public void onBackPressed() {
+        if (!TAB_HOME.equals(currentTab)) {
+            currentTab = TAB_HOME;
+            render();
+        } else {
+            super.onBackPressed();
+        }
+    }
+
     private void render() {
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        LinearLayout page = new LinearLayout(this);
-        page.setOrientation(LinearLayout.VERTICAL);
-        page.setPadding(dp(22), dp(24), dp(22), dp(32));
-        page.setBackgroundColor(navy);
-        scroll.addView(page);
-        setContentView(scroll);
-        getWindow().setStatusBarColor(navy);
-        getWindow().setNavigationBarColor(navy);
+        getWindow().setStatusBarColor(bg);
+        getWindow().setNavigationBarColor(bg);
         getWindow().getDecorView().setSystemUiVisibility(0);
 
-        LinearLayout brand = new LinearLayout(this);
-        brand.setGravity(Gravity.CENTER_VERTICAL);
-        ImageView brandIcon = new ImageView(this);
-        brandIcon.setImageResource(R.mipmap.ic_launcher);
-        brand.addView(brandIcon, new LinearLayout.LayoutParams(dp(52), dp(52)));
-        LinearLayout brandText = new LinearLayout(this);
-        brandText.setOrientation(LinearLayout.VERTICAL);
-        brandText.setPadding(dp(12), 0, 0, 0);
-        brandText.addView(text("EarnTime", 27, Color.WHITE, true));
-        brandText.addView(text("Study a little. Earn your break.", 14, muted, false));
-        brand.addView(brandText);
-        LinearLayout.LayoutParams brandLp = matchWrap(); brandLp.bottomMargin = dp(18); page.addView(brand, brandLp);
-        if (showingApps) renderApps(page); else renderDashboard(page);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(bg);
+
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(22), dp(15), dp(22), dp(12));
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.mipmap.ic_launcher);
+        header.addView(logo, new LinearLayout.LayoutParams(dp(42), dp(42)));
+        LinearLayout titleBox = new LinearLayout(this);
+        titleBox.setOrientation(LinearLayout.VERTICAL);
+        titleBox.setPadding(dp(11), 0, 0, 0);
+        titleBox.addView(text("EARN\u2009TIME", 19, white, true));
+        titleBox.addView(text(tabSubtitle(), 11, muted, false));
+        header.addView(titleBox, new LinearLayout.LayoutParams(0, -2, 1f));
+        TextView statusDot = text(isAccessibilityEnabled() ? "●" : "○", 14,
+                isAccessibilityEnabled() ? mint : gold, true);
+        statusDot.setGravity(Gravity.CENTER);
+        statusDot.setContentDescription(isAccessibilityEnabled() ? "Protection enabled" : "Protection needs setup");
+        header.addView(statusDot, new LinearLayout.LayoutParams(dp(32), dp(32)));
+        root.addView(header);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setClipToPadding(false);
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setPadding(dp(20), dp(7), dp(20), dp(22));
+        scroll.addView(page);
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+
+        if (TAB_HOME.equals(currentTab)) renderHome(page);
+        else if (TAB_APPS.equals(currentTab)) renderApps(page);
+        else if (TAB_INSIGHTS.equals(currentTab)) renderInsights(page);
+        else renderSettings(page);
+
+        root.addView(buildBottomNavigation());
+        setContentView(root);
     }
 
-    private void renderDashboard(LinearLayout page) {
-        LinearLayout balanceCard = panel();
-        page.addView(balanceCard, matchWrap());
-        balanceCard.addView(text("AVAILABLE SCREEN TIME", 12, muted, true));
-        balanceValue = text(EarnTimeStore.formatDuration(store.balance()), 42, Color.WHITE, true);
-        balanceCard.addView(balanceValue);
-        balanceCard.addView(text("Study 60 minutes  →  earn 5 minutes", 14, accent, true));
+    private String tabSubtitle() {
+        if (TAB_APPS.equals(currentTab)) return "Your app rules";
+        if (TAB_INSIGHTS.equals(currentTab)) return "Your progress";
+        if (TAB_SETTINGS.equals(currentTab)) return "Make EarnTime yours";
+        return "FOCUS THAT FEELS GOOD";
+    }
 
-        LinearLayout gameCard = panel();
-        LinearLayout.LayoutParams gameLp = matchWrap(); gameLp.topMargin = dp(12); page.addView(gameCard, gameLp);
-        gameCard.addView(text("YOUR STUDY JOURNEY", 12, muted, true));
-        LinearLayout stats = new LinearLayout(this); stats.setOrientation(LinearLayout.HORIZONTAL);
-        stats.setPadding(0, dp(12), 0, 0); gameCard.addView(stats);
-        todayValue = statValue(EarnTimeStore.formatDuration(store.todayStudyMs()));
-        streakValue = statValue(store.streak() + " days  🔥");
-        xpValue = statValue(store.xp() + " XP · Lv " + (1 + store.xp() / 60));
-        stats.addView(statColumn("TODAY", todayValue), new LinearLayout.LayoutParams(0, -2, 1f));
-        stats.addView(statColumn("STREAK", streakValue), new LinearLayout.LayoutParams(0, -2, 1f));
-        stats.addView(statColumn("XP / LEVEL", xpValue), new LinearLayout.LayoutParams(0, -2, 1f));
+    private void renderHome(LinearLayout page) {
+        page.addView(text("YOUR FOCUS BALANCE", 11, mint, true));
+        TextView headline = text("Earn your\nnext break.", 31, white, true);
+        headline.setLineSpacing(0, 0.98f);
+        LinearLayout.LayoutParams headlineLp = wrap(); headlineLp.topMargin = dp(6); headlineLp.bottomMargin = dp(17);
+        page.addView(headline, headlineLp);
+
+        LinearLayout hero = gradientPanel(new int[]{Color.rgb(24, 54, 65), Color.rgb(23, 35, 60)}, 27);
+        hero.setPadding(dp(20), dp(19), dp(17), dp(19));
+        hero.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout left = new LinearLayout(this); left.setOrientation(LinearLayout.VERTICAL);
+        left.addView(text("BREAK-TIME WALLET", 10, Color.rgb(185, 219, 219), true));
+        balanceValue = text(EarnTimeStore.formatDuration(store.balance()), 35, white, true);
+        LinearLayout.LayoutParams timeLp = wrap(); timeLp.topMargin = dp(7); left.addView(balanceValue, timeLp);
+        left.addView(text("available to spend", 13, Color.rgb(190, 207, 220), false));
+        TextView ratioLine = text(store.ratioStudyMinutes() + "m study  →  " + store.ratioBreakMinutes() + "m break", 13, mint, true);
+        LinearLayout.LayoutParams ratioLp = wrap(); ratioLp.topMargin = dp(15); left.addView(ratioLine, ratioLp);
+        hero.addView(left, new LinearLayout.LayoutParams(0, -2, 1f));
+        balanceRing = new ProgressRing(this, mint);
+        balanceRing.setValue(store.balance());
+        LinearLayout.LayoutParams ringLp = new LinearLayout.LayoutParams(dp(94), dp(94));
+        ringLp.leftMargin = dp(8); hero.addView(balanceRing, ringLp);
+        LinearLayout.LayoutParams heroLp = match(); heroLp.bottomMargin = dp(16); page.addView(hero, heroLp);
+
+        TextView section = text("TODAY, IN MOTION", 11, muted, true);
+        LinearLayout.LayoutParams sectionLp = wrap(); sectionLp.bottomMargin = dp(9); page.addView(section, sectionLp);
+        LinearLayout statRow = new LinearLayout(this);
+        statRow.setOrientation(LinearLayout.HORIZONTAL);
+        statRow.addView(statCard("STUDY", EarnTimeStore.formatDuration(store.todayStudyMs()), "◷", blue),
+                new LinearLayout.LayoutParams(0, dp(98), 1f));
+        LinearLayout.LayoutParams gapLp = new LinearLayout.LayoutParams(dp(9), 1);
+        statRow.addView(new View(this), gapLp);
+        statRow.addView(statCard("STREAK", store.streak() + " days", "✦", gold),
+                new LinearLayout.LayoutParams(0, dp(98), 1f));
+        statRow.addView(new View(this), gapLp);
+        statRow.addView(statCard("LEVEL", "Lv " + (1 + store.xp() / 60), "⬆", mint),
+                new LinearLayout.LayoutParams(0, dp(98), 1f));
+        LinearLayout.LayoutParams statsLp = match(); statsLp.bottomMargin = dp(16); page.addView(statRow, statsLp);
+
+        LinearLayout goal = panel();
+        goal.addView(text("DAILY STUDY GOAL", 11, muted, true));
+        dailyProgressText = text(goalText(), 14, white, true);
+        LinearLayout.LayoutParams goalTextLp = wrap(); goalTextLp.topMargin = dp(8); goal.addView(dailyProgressText, goalTextLp);
+        dailyProgress = new ProgressLine(this, mint);
+        LinearLayout.LayoutParams progressLp = matchHeight(dp(8)); progressLp.topMargin = dp(11); goal.addView(dailyProgress, progressLp);
+        dailyProgress.setFraction(Math.min(1f, store.todayStudyMs() / (60f * 60_000f)));
+        LinearLayout.LayoutParams goalLp = match(); goalLp.bottomMargin = dp(16); page.addView(goal, goalLp);
+
+        TextView quickTitle = text("QUICK ACCESS", 11, muted, true);
+        LinearLayout.LayoutParams quickTitleLp = wrap(); quickTitleLp.bottomMargin = dp(8); page.addView(quickTitle, quickTitleLp);
+        LinearLayout quick = new LinearLayout(this);
+        quick.addView(quickButton("App rules", "▦", () -> goTo(TAB_APPS)), new LinearLayout.LayoutParams(0, dp(54), 1f));
+        LinearLayout.LayoutParams quickGap = new LinearLayout.LayoutParams(dp(10), 1);
+        quick.addView(new View(this), quickGap);
+        quick.addView(quickButton("Earn ratio", "↗", () -> goTo(TAB_SETTINGS)), new LinearLayout.LayoutParams(0, dp(54), 1f));
+        page.addView(quick);
 
         LinearLayout access = panel();
-        LinearLayout.LayoutParams accessLp = matchWrap(); accessLp.topMargin = dp(12); page.addView(access, accessLp);
-        access.addView(text("SCREEN-TIME ACCESS", 12, muted, true));
+        LinearLayout.LayoutParams accessLp = match(); accessLp.topMargin = dp(16); page.addView(access, accessLp);
         boolean enabled = isAccessibilityEnabled();
-        access.addView(text(enabled ? "Protection is on" : "Turn on app monitoring", 18,
-                enabled ? accent : Color.rgb(255, 193, 120), true));
-        TextView explanation = text(enabled
-                ? "EarnTime counts the foreground app. Only in YouTube, it checks UI labels to distinguish Home from Search; it never saves or sends screen text."
-                : "Accessibility access lets EarnTime identify the foreground app, show blockers, and detect YouTube Home during study sessions.", 14, muted, false);
-        explanation.setPadding(0, dp(8), 0, dp(12)); access.addView(explanation);
-        Button permission = button(enabled ? "Accessibility settings" : "Enable screen-time access");
-        permission.setOnClickListener(v -> showAccessDisclosure());
-        access.addView(permission);
-
-        Button rules = button("Set app categories");
-        rules.setOnClickListener(v -> { showingApps = true; render(); });
-        LinearLayout.LayoutParams ruleLp = matchWrap(); ruleLp.topMargin = dp(14); page.addView(rules, ruleLp);
-        TextView policy = text("Unproductive apps use your balance and are covered at zero. Tightening rules is free; loosening an app rule after setup costs 10 minutes. Android cannot force-close another app, so EarnTime overlays the blocker instead.", 13, muted, false);
-        policy.setPadding(dp(2), dp(16), dp(2), 0); page.addView(policy);
+        access.addView(text(enabled ? "PROTECTION IS ON" : "ONE LAST SETUP STEP", 11, enabled ? mint : gold, true));
+        TextView accessCopy = text(enabled
+                ? "EarnTime monitors the foreground app and blocks restricted apps when your balance runs out."
+                : "Allow EarnTime's app-time monitor to count foreground use and show focus overlays.", 13, muted, false);
+        LinearLayout.LayoutParams copyLp = wrap(); copyLp.topMargin = dp(7); access.addView(accessCopy, copyLp);
+        Button accessAction = pillButton(enabled ? "Review access" : "Enable access", enabled ? surfaceLight : mint);
+        LinearLayout.LayoutParams accessButtonLp = wrap(); accessButtonLp.topMargin = dp(11); access.addView(accessAction, accessButtonLp);
+        accessAction.setOnClickListener(v -> showAccessDisclosure());
     }
 
-    private LinearLayout statColumn(String label, TextView value) {
-        LinearLayout column = new LinearLayout(this);
-        column.setOrientation(LinearLayout.VERTICAL);
-        column.addView(text(label, 10, muted, true));
-        value.setPadding(0, dp(4), dp(5), 0);
-        column.addView(value);
-        return column;
+    private String goalText() {
+        return EarnTimeStore.formatDuration(store.todayStudyMs()) + "  /  60m " +
+                (store.todayStudyMs() >= 60 * 60_000L ? "· goal reached" : "· daily target");
     }
 
-    private TextView statValue(String value) {
-        TextView view = text(value, 13, Color.WHITE, true);
-        view.setGravity(Gravity.CENTER_VERTICAL);
-        return view;
-    }
-
-    private void updateLiveValues() {
-        if (store == null) return;
-        if (balanceValue != null) balanceValue.setText(EarnTimeStore.formatDuration(store.balance()));
-        if (categoryBalanceValue != null) categoryBalanceValue.setText("AVAILABLE: "
-                + EarnTimeStore.formatDuration(store.balance()) + "     ·     RULE LOOSENING: 10 min");
-        if (todayValue != null) todayValue.setText(EarnTimeStore.formatDuration(store.todayStudyMs()));
-        if (streakValue != null) streakValue.setText(store.streak() + " days  🔥");
-        if (xpValue != null) xpValue.setText(store.xp() + " XP · Lv " + (1 + store.xp() / 60));
+    private LinearLayout statCard(String label, String value, String icon, int tint) {
+        LinearLayout card = panel();
+        card.setPadding(dp(11), dp(12), dp(8), dp(10));
+        LinearLayout top = new LinearLayout(this); top.setGravity(Gravity.CENTER_VERTICAL);
+        top.addView(text(icon, 16, tint, true));
+        TextView labelView = text(label, 9, muted, true); labelView.setPadding(dp(5), 0, 0, 0);
+        top.addView(labelView); card.addView(top);
+        TextView valueView = text(value, 14, white, true);
+        LinearLayout.LayoutParams valueLp = wrap(); valueLp.topMargin = dp(7); card.addView(valueView, valueLp);
+        return card;
     }
 
     private void renderApps(LinearLayout page) {
-        Button back = button("‹  Back to dashboard");
-        back.setOnClickListener(v -> { showingApps = false; render(); }); page.addView(back);
-        TextView heading = text("App categories", 24, Color.WHITE, true);
-        heading.setPadding(0, dp(20), 0, dp(5)); page.addView(heading);
-        TextView help = text("Tap a category to cycle through Productive, Unproductive, Half-unproductive, and Unmentioned. Half-unproductive apps ask once per visit; the choice stays while you navigate inside the app.", 14, muted, false);
-        help.setPadding(0, 0, 0, dp(12)); page.addView(help);
-        LinearLayout balanceStrip = panel();
-        LinearLayout.LayoutParams balanceLp = matchWrap(); balanceLp.bottomMargin = dp(12); page.addView(balanceStrip, balanceLp);
-        categoryBalanceValue = text("AVAILABLE: " + EarnTimeStore.formatDuration(store.balance())
-                + "     ·     RULE LOOSENING: 10 min", 13, accent, true);
-        balanceStrip.addView(categoryBalanceValue);
+        page.addView(text("YOUR APPS", 11, mint, true));
+        TextView title = text("Shape your\ndigital space.", 29, white, true);
+        LinearLayout.LayoutParams titleLp = wrap(); titleLp.topMargin = dp(5); page.addView(title, titleLp);
+        TextView help = text("Choose how each app earns, spends, or stays outside your plan.", 14, muted, false);
+        LinearLayout.LayoutParams helpLp = wrap(); helpLp.topMargin = dp(6); helpLp.bottomMargin = dp(15); page.addView(help, helpLp);
+
+        LinearLayout balanceCard = panel(); balanceCard.setOrientation(LinearLayout.HORIZONTAL);
+        balanceCard.setGravity(Gravity.CENTER_VERTICAL);
+        categoryBalanceValue = text("WALLET  ·  " + EarnTimeStore.formatDuration(store.balance()), 12, mint, true);
+        balanceCard.addView(categoryBalanceValue, new LinearLayout.LayoutParams(0, -2, 1f));
+        balanceCard.addView(text("loosening a rule costs 10m", 10, muted, false));
+        LinearLayout.LayoutParams walletLp = match(); walletLp.bottomMargin = dp(12); page.addView(balanceCard, walletLp);
+
         if (!store.setupComplete()) {
-            LinearLayout setupCard = panel(); page.addView(setupCard, matchWrap());
-            setupCard.addView(text("First-time setup: choose app rules now. Initial rules are free. Later changes that loosen a rule cost 10 minutes; tightening stays free.", 14, Color.WHITE, false));
-            Button finish = button("Finish first configuration");
-            LinearLayout.LayoutParams finishLp = matchWrap(); finishLp.topMargin = dp(8); setupCard.addView(finish, finishLp);
+            LinearLayout setup = gradientPanel(new int[]{Color.rgb(48, 44, 57), Color.rgb(29, 37, 56)}, 21);
+            setup.setOrientation(LinearLayout.VERTICAL);
+            setup.addView(text("FIRST CONFIGURATION", 10, gold, true));
+            TextView setupCopy = text("Set your baseline app rules now. Tightening is always free; later loosening costs 10 minutes.", 13, white, false);
+            LinearLayout.LayoutParams setupCopyLp = wrap(); setupCopyLp.topMargin = dp(6); setup.addView(setupCopy, setupCopyLp);
+            Button finish = pillButton("Finish setup", gold);
+            LinearLayout.LayoutParams finishLp = wrap(); finishLp.topMargin = dp(10); setup.addView(finish, finishLp);
             finish.setOnClickListener(v -> {
                 store.finishSetup();
-                Toast.makeText(this, "Setup saved. Future rule loosening costs 10 minutes.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "Setup complete. Rule loosening now costs 10 minutes.", Toast.LENGTH_LONG).show();
                 render();
             });
+            LinearLayout.LayoutParams setupLp = match(); setupLp.bottomMargin = dp(13); page.addView(setup, setupLp);
         }
 
-        EditText searchApps = new EditText(this);
-        searchApps.setSingleLine(true); searchApps.setTextColor(Color.WHITE);
-        searchApps.setHintTextColor(muted); searchApps.setHint("Search installed apps");
-        searchApps.setPadding(dp(14), dp(8), dp(14), dp(8));
-        GradientDrawable searchBackground = new GradientDrawable();
-        searchBackground.setColor(card); searchBackground.setCornerRadius(dp(14));
-        searchBackground.setStroke(dp(1), Color.rgb(43, 58, 81));
-        searchApps.setBackground(searchBackground);
-        page.addView(searchApps, matchWrap());
+        EditText search = new EditText(this);
+        search.setSingleLine(true); search.setTextColor(white); search.setHintTextColor(muted);
+        search.setHint("Search installed apps"); search.setTextSize(14);
+        search.setPadding(dp(15), dp(7), dp(15), dp(7));
+        search.setBackground(surfaceDrawable(surfaceLight, 16));
+        LinearLayout.LayoutParams searchLp = matchHeight(dp(50)); searchLp.bottomMargin = dp(12); page.addView(search, searchLp);
 
-        LinearLayout rows = new LinearLayout(this); rows.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams rowsLp = matchWrap(); rowsLp.topMargin = dp(12); page.addView(rows, rowsLp);
+        LinearLayout rows = new LinearLayout(this); rows.setOrientation(LinearLayout.VERTICAL); page.addView(rows);
         for (ApplicationInfo info : getLaunchableApps()) {
-            String pkg = info.packageName;
+            String packageName = info.packageName;
+            String appName = String.valueOf(getPackageManager().getApplicationLabel(info));
             LinearLayout row = new LinearLayout(this);
-            row.setGravity(Gravity.CENTER_VERTICAL); row.setPadding(dp(12), dp(8), dp(8), dp(8));
-            GradientDrawable rowBackground = new GradientDrawable();
-            rowBackground.setColor(card); rowBackground.setCornerRadius(dp(15));
-            rowBackground.setStroke(dp(1), Color.rgb(43, 58, 81));
-            row.setBackground(rowBackground);
-            String appLabel = String.valueOf(getPackageManager().getApplicationLabel(info));
-            row.setTag((appLabel + " " + pkg).toLowerCase(java.util.Locale.ROOT));
-            LinearLayout.LayoutParams lp = matchWrap(); lp.bottomMargin = dp(7); rows.addView(row, lp);
-            ImageView appIcon = new ImageView(this);
-            appIcon.setImageDrawable(getPackageManager().getApplicationIcon(info));
-            LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(42), dp(42));
-            iconLp.rightMargin = dp(10); row.addView(appIcon, iconLp);
-            TextView name = text(appLabel, 15, Color.WHITE, true);
-            row.addView(name, new LinearLayout.LayoutParams(0, -2, 1f));
-            Button category = button(categoryLabel(store.category(pkg)));
-            category.setTextSize(10); category.setMinHeight(dp(44)); category.setMinWidth(dp(112));
-            category.setMaxLines(2);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(12), dp(9), dp(10), dp(9));
+            row.setBackground(surfaceDrawable(surface, 19));
+            row.setTag((appName + " " + packageName).toLowerCase(java.util.Locale.ROOT));
+            LinearLayout.LayoutParams rowLp = matchHeight(dp(68)); rowLp.bottomMargin = dp(8); rows.addView(row, rowLp);
+
+            ImageView icon = new ImageView(this);
+            icon.setImageDrawable(getPackageManager().getApplicationIcon(info));
+            LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(43), dp(43));
+            iconLp.rightMargin = dp(11); row.addView(icon, iconLp);
+
+            LinearLayout nameBox = new LinearLayout(this); nameBox.setOrientation(LinearLayout.VERTICAL);
+            TextView name = text(appName, 14, white, true);
+            name.setMaxLines(1); name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            TextView packageLine = text(packageName, 9, muted, false);
+            packageLine.setMaxLines(1); packageLine.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            nameBox.addView(name); nameBox.addView(packageLine);
+            row.addView(nameBox, new LinearLayout.LayoutParams(0, -2, 1f));
+
+            Button category = pillButton(categoryLabel(store.category(packageName)), categoryTint(store.category(packageName)));
+            category.setTextSize(9); category.setMinWidth(dp(98)); category.setMaxLines(2);
+            category.setPadding(dp(7), 0, dp(7), 0);
             category.setOnClickListener(v -> {
-                String old = store.category(pkg);
+                String old = store.category(packageName);
                 String next = nextCategory(old);
-                if (!store.changeCategory(pkg, next)) {
-                    Toast.makeText(this, "Need 10 available minutes to loosen this rule. Tighten another rule or study to earn more.", Toast.LENGTH_LONG).show();
+                if (!store.changeCategory(packageName, next)) {
+                    Toast.makeText(this, "You need 10 available minutes to loosen this rule.", Toast.LENGTH_LONG).show();
                     return;
                 }
                 category.setText(categoryLabel(next));
-                if (categoryBalanceValue != null) categoryBalanceValue.setText("AVAILABLE: "
-                        + EarnTimeStore.formatDuration(store.balance()) + "     ·     RULE LOOSENING: 10 min");
+                category.setBackground(surfaceDrawable(categoryTint(next), 14));
+                if (categoryBalanceValue != null) categoryBalanceValue.setText("WALLET  ·  " + EarnTimeStore.formatDuration(store.balance()));
                 if (store.setupComplete() && permissiveness(next) > permissiveness(old)) {
                     Toast.makeText(this, "Rule loosened · 10 minutes spent", Toast.LENGTH_SHORT).show();
                 }
             });
             row.addView(category);
         }
-        TextView noMatches = text("No matching apps found.", 14, muted, false);
-        noMatches.setPadding(dp(12), dp(12), dp(12), dp(12));
-        rows.addView(noMatches);
-        noMatches.setVisibility(rows.getChildCount() == 1 ? View.VISIBLE : View.GONE);
-        searchApps.addTextChangedListener(new TextWatcher() {
+        TextView empty = text("No matching apps", 14, muted, false);
+        empty.setGravity(Gravity.CENTER); rows.addView(empty);
+        empty.setVisibility(rows.getChildCount() == 1 ? View.VISIBLE : View.GONE);
+        search.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
                 String query = s.toString().trim().toLowerCase(java.util.Locale.ROOT);
-                boolean anyVisible = false;
+                boolean found = false;
                 for (int i = 0; i < rows.getChildCount() - 1; i++) {
                     View child = rows.getChildAt(i);
                     Object tag = child.getTag();
                     boolean matches = tag != null && (query.isEmpty() || tag.toString().contains(query));
                     child.setVisibility(matches ? View.VISIBLE : View.GONE);
-                    anyVisible |= matches;
+                    found |= matches;
                 }
-                noMatches.setVisibility(anyVisible ? View.GONE : View.VISIBLE);
+                empty.setVisibility(found ? View.GONE : View.VISIBLE);
             }
             @Override public void afterTextChanged(Editable s) { }
         });
+    }
+
+    private void renderInsights(LinearLayout page) {
+        page.addView(text("YOUR PROGRESS", 11, mint, true));
+        TextView title = text("Small steps.\nReal momentum.", 29, white, true);
+        LinearLayout.LayoutParams titleLp = wrap(); titleLp.topMargin = dp(5); page.addView(title, titleLp);
+        TextView subtitle = text("A clear picture of the focus you’ve put in.", 14, muted, false);
+        LinearLayout.LayoutParams subtitleLp = wrap(); subtitleLp.topMargin = dp(6); subtitleLp.bottomMargin = dp(16); page.addView(subtitle, subtitleLp);
+
+        LinearLayout today = gradientPanel(new int[]{Color.rgb(26, 47, 64), Color.rgb(26, 31, 53)}, 25);
+        today.setOrientation(LinearLayout.VERTICAL);
+        today.addView(text("TODAY'S STUDY", 10, muted, true));
+        LinearLayout bigToday = new LinearLayout(this); bigToday.setGravity(Gravity.CENTER_VERTICAL);
+        todayValue = text(EarnTimeStore.formatDuration(store.todayStudyMs()), 35, white, true);
+        bigToday.addView(todayValue, new LinearLayout.LayoutParams(0, -2, 1f));
+        TimeRing studyRing = new TimeRing(this, blue);
+        studyRing.setValue(store.todayStudyMs(), 60L * 60_000L, "GOAL");
+        bigToday.addView(studyRing, new LinearLayout.LayoutParams(dp(74), dp(74)));
+        LinearLayout.LayoutParams bigLp = wrap(); bigLp.topMargin = dp(8); today.addView(bigToday, bigLp);
+        TextView target = text("Daily focus target  ·  60 minutes", 12, muted, false);
+        LinearLayout.LayoutParams targetLp = wrap(); targetLp.topMargin = dp(6); today.addView(target, targetLp);
+        LinearLayout.LayoutParams todayLp = match(); todayLp.bottomMargin = dp(13); page.addView(today, todayLp);
+
+        LinearLayout metrics = new LinearLayout(this); metrics.setOrientation(LinearLayout.HORIZONTAL);
+        metrics.addView(metricCard("STREAK", store.streak() + " days", "Days practiced in a row", gold), new LinearLayout.LayoutParams(0, dp(132), 1f));
+        metrics.addView(new View(this), new LinearLayout.LayoutParams(dp(10), 1));
+        metrics.addView(metricCard("TOTAL XP", store.xp() + " points", "Level " + (1 + store.xp() / 60), mint), new LinearLayout.LayoutParams(0, dp(132), 1f));
+        LinearLayout.LayoutParams metricsLp = match(); metricsLp.bottomMargin = dp(13); page.addView(metrics, metricsLp);
+
+        LinearLayout level = panel();
+        level.addView(text("NEXT LEVEL", 10, muted, true));
+        int xpWithinLevel = (int) (store.xp() % 60);
+        TextView nextLevel = text((60 - xpWithinLevel) + " XP to Level " + (2 + store.xp() / 60), 16, white, true);
+        LinearLayout.LayoutParams nextLp = wrap(); nextLp.topMargin = dp(7); level.addView(nextLevel, nextLp);
+        ProgressLine levelProgress = new ProgressLine(this, mint);
+        LinearLayout.LayoutParams levelLp = matchHeight(dp(8)); levelLp.topMargin = dp(12); level.addView(levelProgress, levelLp);
+        levelProgress.setFraction(xpWithinLevel / 60f);
+        page.addView(level);
+
+        LinearLayout note = panel();
+        LinearLayout.LayoutParams noteLp = match(); noteLp.topMargin = dp(13); page.addView(note, noteLp);
+        note.addView(text("YOUR EARNING RATE", 10, muted, true));
+        TextView currentRate = text(store.ratioStudyMinutes() + " minutes of study  →  " + store.ratioBreakMinutes() + " minutes of screen time", 15, white, true);
+        LinearLayout.LayoutParams rateLp = wrap(); rateLp.topMargin = dp(8); note.addView(currentRate, rateLp);
+        Button adjust = pillButton("Adjust ratio", surfaceLight);
+        LinearLayout.LayoutParams adjustLp = wrap(); adjustLp.topMargin = dp(10); note.addView(adjust, adjustLp);
+        adjust.setOnClickListener(v -> goTo(TAB_SETTINGS));
+    }
+
+    private LinearLayout metricCard(String title, String value, String foot, int tint) {
+        LinearLayout card = panel();
+        card.addView(text(title, 10, tint, true));
+        TextView main = text(value, 20, white, true);
+        LinearLayout.LayoutParams mainLp = wrap(); mainLp.topMargin = dp(13); card.addView(main, mainLp);
+        TextView bottom = text(foot, 11, muted, false);
+        LinearLayout.LayoutParams footLp = wrap(); footLp.topMargin = dp(5); card.addView(bottom, footLp);
+        return card;
+    }
+
+    private void renderSettings(LinearLayout page) {
+        page.addView(text("PERSONALIZE", 11, mint, true));
+        TextView title = text("Your rules.\nYour rhythm.", 29, white, true);
+        LinearLayout.LayoutParams titleLp = wrap(); titleLp.topMargin = dp(5); page.addView(title, titleLp);
+        TextView subtitle = text("Tune how study time turns into a well-earned break.", 14, muted, false);
+        LinearLayout.LayoutParams subtitleLp = wrap(); subtitleLp.topMargin = dp(6); subtitleLp.bottomMargin = dp(16); page.addView(subtitle, subtitleLp);
+
+        draftStudyMinutes = store.ratioStudyMinutes();
+        draftBreakMinutes = store.ratioBreakMinutes();
+        LinearLayout ratioCard = gradientPanel(new int[]{Color.rgb(27, 51, 61), Color.rgb(25, 33, 55)}, 25);
+        ratioCard.setOrientation(LinearLayout.VERTICAL);
+        ratioCard.addView(text("EARNING RATIO", 10, mint, true));
+        TextView current = text("Current: " + store.ratioStudyMinutes() + "m study  →  " + store.ratioBreakMinutes() + "m break", 16, white, true);
+        LinearLayout.LayoutParams currentLp = wrap(); currentLp.topMargin = dp(8); ratioCard.addView(current, currentLp);
+        TextView ratioHelp = text("Choose how much focused time earns each break. More generous earning rates cost 10 minutes after first setup; stricter rates are free.", 12, muted, false);
+        LinearLayout.LayoutParams ratioHelpLp = wrap(); ratioHelpLp.topMargin = dp(5); ratioCard.addView(ratioHelp, ratioHelpLp);
+
+        draftStudyValue = text(draftStudyMinutes + " min", 16, white, true);
+        draftBreakValue = text(draftBreakMinutes + " min", 16, white, true);
+        ratioCard.addView(stepper("STUDY REQUIRED", draftStudyValue, -15, 15));
+        ratioCard.addView(stepper("BREAK EARNED", draftBreakValue, -1, 1));
+        ratioPreview = text("", 12, mint, true);
+        LinearLayout.LayoutParams previewLp = wrap(); previewLp.topMargin = dp(10); ratioCard.addView(ratioPreview, previewLp);
+        saveRatioButton = pillButton("Save ratio", mint);
+        LinearLayout.LayoutParams saveLp = matchHeight(dp(48)); saveLp.topMargin = dp(12); ratioCard.addView(saveRatioButton, saveLp);
+        saveRatioButton.setOnClickListener(v -> saveRatio());
+        LinearLayout.LayoutParams ratioCardLp = match(); ratioCardLp.bottomMargin = dp(14); page.addView(ratioCard, ratioCardLp);
+        updateRatioPreview();
+
+        LinearLayout access = panel();
+        LinearLayout.LayoutParams accessLp = match(); accessLp.bottomMargin = dp(13); page.addView(access, accessLp);
+        boolean enabled = isAccessibilityEnabled();
+        access.addView(text("APP MONITORING", 10, muted, true));
+        TextView accessStatus = text(enabled ? "Enabled" : "Not enabled", 18, enabled ? mint : gold, true);
+        LinearLayout.LayoutParams statusLp = wrap(); statusLp.topMargin = dp(7); access.addView(accessStatus, statusLp);
+        TextView accessDescription = text("Android Accessibility access lets EarnTime identify which app is active and display the blocker. In YouTube only, it checks UI labels to detect Home and move you to Search. No screen text is stored or sent.", 12, muted, false);
+        LinearLayout.LayoutParams descLp = wrap(); descLp.topMargin = dp(5); access.addView(accessDescription, descLp);
+        Button accessButton = pillButton("Review Android access", surfaceLight);
+        LinearLayout.LayoutParams accessButtonLp = wrap(); accessButtonLp.topMargin = dp(10); access.addView(accessButton, accessButtonLp);
+        accessButton.setOnClickListener(v -> showAccessDisclosure());
+
+        LinearLayout policy = panel();
+        LinearLayout.LayoutParams policyLp = match(); policyLp.bottomMargin = dp(15); page.addView(policy, policyLp);
+        policy.addView(text("PRIVACY & PROTECTION", 10, muted, true));
+        TextView privacy = text("Your app rules, balance, study time and streak stay on this device. Play Protect may still warn about sideloaded apps that use Accessibility. EarnTime never tries to hide or bypass that warning.", 12, muted, false);
+        LinearLayout.LayoutParams privacyLp = wrap(); privacyLp.topMargin = dp(7); policy.addView(privacy, privacyLp);
+
+        TextView version = text("EarnTime Android  ·  v" + getVersionName(), 11, muted, false);
+        version.setGravity(Gravity.CENTER);
+        page.addView(version);
+    }
+
+    private LinearLayout stepper(String label, TextView value, int decrement, int increment) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(13), 0, dp(4));
+        LinearLayout labelBox = new LinearLayout(this); labelBox.setOrientation(LinearLayout.VERTICAL);
+        labelBox.addView(text(label, 9, muted, true));
+        row.addView(labelBox, new LinearLayout.LayoutParams(0, -2, 1f));
+        Button minus = smallStepButton("−");
+        row.addView(minus, new LinearLayout.LayoutParams(dp(40), dp(38)));
+        value.setGravity(Gravity.CENTER);
+        row.addView(value, new LinearLayout.LayoutParams(dp(70), -2));
+        Button plus = smallStepButton("+");
+        row.addView(plus, new LinearLayout.LayoutParams(dp(40), dp(38)));
+        minus.setOnClickListener(v -> {
+            if ("STUDY REQUIRED".equals(label)) draftStudyMinutes = Math.max(15, draftStudyMinutes + decrement);
+            else draftBreakMinutes = Math.max(1, draftBreakMinutes + decrement);
+            updateRatioDraftValues();
+        });
+        plus.setOnClickListener(v -> {
+            if ("STUDY REQUIRED".equals(label)) draftStudyMinutes = Math.min(180, draftStudyMinutes + increment);
+            else draftBreakMinutes = Math.min(30, draftBreakMinutes + increment);
+            updateRatioDraftValues();
+        });
+        return row;
+    }
+
+    private void updateRatioDraftValues() {
+        if (draftStudyValue != null) draftStudyValue.setText(draftStudyMinutes + " min");
+        if (draftBreakValue != null) draftBreakValue.setText(draftBreakMinutes + " min");
+        updateRatioPreview();
+    }
+
+    private boolean ratioIsMoreGenerous() {
+        return (long) draftBreakMinutes * store.ratioStudyMinutes()
+                > (long) store.ratioBreakMinutes() * draftStudyMinutes;
+    }
+
+    private void updateRatioPreview() {
+        if (ratioPreview == null || saveRatioButton == null) return;
+        boolean unchanged = draftStudyMinutes == store.ratioStudyMinutes()
+                && draftBreakMinutes == store.ratioBreakMinutes();
+        ratioPreview.setText("Preview  ·  " + draftStudyMinutes + "m study earns " + draftBreakMinutes + "m");
+        if (unchanged) {
+            saveRatioButton.setText("Ratio is up to date"); saveRatioButton.setEnabled(false);
+        } else {
+            saveRatioButton.setEnabled(true);
+            boolean charged = store.setupComplete() && ratioIsMoreGenerous();
+            saveRatioButton.setText(charged ? "Apply change  ·  spend 10 min" : "Apply change  ·  free");
+        }
+    }
+
+    private void saveRatio() {
+        int result = store.updateEarnRatio(draftStudyMinutes, draftBreakMinutes, SystemClock.elapsedRealtime());
+        if (result == EarnTimeStore.RATIO_NEEDS_BALANCE) {
+            Toast.makeText(this, "Earn 10 available minutes before making the ratio more generous.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (result == EarnTimeStore.RATIO_UNCHANGED) return;
+        Toast.makeText(this, "Earn ratio updated", Toast.LENGTH_SHORT).show();
+        render();
+    }
+
+    private void updateLiveValues() {
+        if (store == null) return;
+        String balance = EarnTimeStore.formatDuration(store.balance());
+        if (balanceValue != null) balanceValue.setText(balance);
+        if (balanceRing != null) balanceRing.setValue(store.balance());
+        if (categoryBalanceValue != null) categoryBalanceValue.setText("WALLET  ·  " + balance);
+        if (todayValue != null) todayValue.setText(EarnTimeStore.formatDuration(store.todayStudyMs()));
+        if (streakValue != null) streakValue.setText(store.streak() + " days");
+        if (xpValue != null) xpValue.setText("Lv " + (1 + store.xp() / 60));
+        if (dailyProgress != null) dailyProgress.setFraction(Math.min(1f, store.todayStudyMs() / (60f * 60_000f)));
+        if (dailyProgressText != null) dailyProgressText.setText(goalText());
+    }
+
+    private LinearLayout buildBottomNavigation() {
+        LinearLayout outer = new LinearLayout(this);
+        outer.setPadding(dp(13), dp(8), dp(13), dp(10));
+        outer.setGravity(Gravity.CENTER);
+        outer.setBackgroundColor(bg);
+        LinearLayout bar = new LinearLayout(this);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(5), dp(5), dp(5), dp(5));
+        bar.setBackground(surfaceDrawable(Color.rgb(18, 26, 41), 24));
+        String[] tabs = {TAB_HOME, TAB_APPS, TAB_INSIGHTS, TAB_SETTINGS};
+        String[] labels = {"Home", "Apps", "Insights", "Settings"};
+        String[] icons = {"⌂", "▦", "◷", "⚙"};
+        for (int i = 0; i < tabs.length; i++) {
+            final String tab = tabs[i];
+            boolean selected = tab.equals(currentTab);
+            LinearLayout item = new LinearLayout(this);
+            item.setOrientation(LinearLayout.VERTICAL); item.setGravity(Gravity.CENTER);
+            item.setPadding(dp(4), dp(7), dp(4), dp(6));
+            if (selected) item.setBackground(surfaceDrawable(Color.rgb(37, 55, 74), 18));
+            TextView icon = text(icons[i], 18, selected ? mint : muted, true); icon.setGravity(Gravity.CENTER);
+            item.addView(icon);
+            TextView label = text(labels[i], 9, selected ? white : muted, selected);
+            label.setGravity(Gravity.CENTER); label.setPadding(0, dp(2), 0, 0); item.addView(label);
+            item.setOnClickListener(v -> goTo(tab));
+            bar.addView(item, new LinearLayout.LayoutParams(0, dp(53), 1f));
+        }
+        outer.addView(bar, new LinearLayout.LayoutParams(-1, -2));
+        return outer;
+    }
+
+    private LinearLayout quickButton(String label, String icon, Runnable action) {
+        LinearLayout item = new LinearLayout(this); item.setGravity(Gravity.CENTER);
+        item.setBackground(surfaceDrawable(surfaceLight, 16));
+        TextView t = text(icon + "   " + label, 13, white, true); t.setGravity(Gravity.CENTER); item.addView(t);
+        item.setOnClickListener(v -> action.run()); return item;
     }
 
     private String nextCategory(String current) {
@@ -276,6 +585,13 @@ public final class MainActivity extends Activity {
         if (EarnTimeStore.UNPRODUCTIVE.equals(category)) return "Unproductive";
         if (EarnTimeStore.HALF.equals(category)) return "Half-unproductive";
         return "Unmentioned";
+    }
+
+    private int categoryTint(String category) {
+        if (EarnTimeStore.PRODUCTIVE.equals(category)) return Color.rgb(35, 75, 74);
+        if (EarnTimeStore.UNPRODUCTIVE.equals(category)) return Color.rgb(75, 47, 57);
+        if (EarnTimeStore.HALF.equals(category)) return Color.rgb(74, 61, 38);
+        return surfaceLight;
     }
 
     private List<ApplicationInfo> getLaunchableApps() {
@@ -312,23 +628,126 @@ public final class MainActivity extends Activity {
                 .show();
     }
 
+    private void goTo(String tab) { currentTab = tab; render(); }
+
+    private String getVersionName() {
+        try {
+            String version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            return version == null ? "1.0.1" : version;
+        } catch (PackageManager.NameNotFoundException ignored) { return "1.0.1"; }
+    }
+
+    private Button smallStepButton(String label) {
+        Button button = pillButton(label, surfaceLight); button.setTextSize(18); button.setPadding(0, 0, 0, 0);
+        return button;
+    }
+
+    private Button pillButton(String label, int color) {
+        Button button = new Button(this);
+        button.setText(label); button.setAllCaps(false); button.setTextColor(white); button.setTextSize(12);
+        button.setPadding(dp(14), dp(6), dp(14), dp(6)); button.setMinHeight(dp(42));
+        button.setBackground(surfaceDrawable(color, 16)); return button;
+    }
+
     private LinearLayout panel() {
         LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(18), dp(18), dp(18), dp(18));
-        GradientDrawable background = new GradientDrawable();
-        background.setColor(card); background.setCornerRadius(dp(18));
-        background.setStroke(dp(1), Color.rgb(43, 58, 81));
-        box.setBackground(background);
-        return box;
+        box.setPadding(dp(17), dp(16), dp(17), dp(16)); box.setElevation(dp(2));
+        box.setBackground(surfaceDrawable(surface, 22)); return box;
     }
+
+    private LinearLayout gradientPanel(int[] colors, int radius) {
+        LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.HORIZONTAL);
+        box.setPadding(dp(17), dp(16), dp(17), dp(16)); box.setElevation(dp(2));
+        GradientDrawable drawable = new GradientDrawable(GradientDrawable.Orientation.TL_BR, colors);
+        drawable.setCornerRadius(dp(radius)); drawable.setStroke(dp(1), Color.rgb(47, 68, 86));
+        box.setBackground(drawable); return box;
+    }
+
+    private GradientDrawable surfaceDrawable(int color, int radius) {
+        GradientDrawable drawable = new GradientDrawable(); drawable.setColor(color);
+        drawable.setCornerRadius(dp(radius));
+        drawable.setStroke(dp(1), Color.rgb(39, 52, 72)); return drawable;
+    }
+
     private TextView text(String value, int size, int color, boolean bold) {
         TextView view = new TextView(this); view.setText(value); view.setTextSize(size); view.setTextColor(color);
         if (bold) view.setTypeface(null, Typeface.BOLD); return view;
     }
-    private Button button(String label) {
-        Button button = new Button(this); button.setText(label); button.setAllCaps(false);
-        button.setTextColor(navy); button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(accent)); return button;
-    }
-    private LinearLayout.LayoutParams matchWrap() { return new LinearLayout.LayoutParams(-1, -2); }
+
+    private LinearLayout.LayoutParams match() { return new LinearLayout.LayoutParams(-1, -2); }
+    private LinearLayout.LayoutParams wrap() { return new LinearLayout.LayoutParams(-2, -2); }
+    private LinearLayout.LayoutParams matchHeight(int height) { return new LinearLayout.LayoutParams(-1, height); }
     private int dp(int value) { return (int) (value * getResources().getDisplayMetrics().density + 0.5f); }
+
+    private final class ProgressRing extends View {
+        private final Paint track = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint progress = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint large = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint small = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF bounds = new RectF();
+        private long value;
+        private final long max = 60L * 60_000L;
+        private String caption = "LEFT";
+        private final int tint;
+
+        ProgressRing(android.content.Context context, int tint) {
+            super(context); this.tint = tint;
+            track.setStyle(Paint.Style.STROKE); track.setStrokeCap(Paint.Cap.ROUND); track.setColor(Color.rgb(70, 94, 106));
+            progress.setStyle(Paint.Style.STROKE); progress.setStrokeCap(Paint.Cap.ROUND); progress.setColor(tint);
+            large.setColor(white); large.setTextAlign(Paint.Align.CENTER); large.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+            small.setColor(muted); small.setTextAlign(Paint.Align.CENTER); small.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        }
+        void setValue(long value) { this.value = value; invalidate(); }
+        @Override protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float stroke = dp(7); track.setStrokeWidth(stroke); progress.setStrokeWidth(stroke);
+            float pad = stroke + dp(3); float cx = getWidth() / 2f, cy = getHeight() / 2f;
+            bounds.set(pad, pad, getWidth() - pad, getHeight() - pad);
+            canvas.drawArc(bounds, -90, 360, false, track);
+            canvas.drawArc(bounds, -90, 360f * Math.min(1f, value / (float) max), false, progress);
+            large.setTextSize(dp(17)); small.setTextSize(dp(8));
+            canvas.drawText(EarnTimeStore.formatDuration(value), cx, cy + dp(2), large);
+            canvas.drawText(caption, cx, cy + dp(17), small);
+        }
+    }
+
+    private final class TimeRing extends View {
+        private final Paint track = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint progress = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint label = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF bounds = new RectF();
+        private final int tint;
+        private long value, max;
+        private String caption;
+        TimeRing(android.content.Context context, int tint) {
+            super(context); this.tint = tint; track.setStyle(Paint.Style.STROKE); track.setColor(Color.rgb(54, 68, 90));
+            progress.setStyle(Paint.Style.STROKE); progress.setStrokeCap(Paint.Cap.ROUND); progress.setColor(tint);
+            label.setColor(white); label.setTextAlign(Paint.Align.CENTER); label.setTypeface(Typeface.DEFAULT_BOLD);
+        }
+        void setValue(long value, long max, String caption) { this.value = value; this.max = max; this.caption = caption; invalidate(); }
+        @Override protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas); float stroke = dp(6); track.setStrokeWidth(stroke); progress.setStrokeWidth(stroke);
+            float pad = stroke + dp(2); bounds.set(pad, pad, getWidth() - pad, getHeight() - pad);
+            canvas.drawArc(bounds, -90, 360, false, track);
+            canvas.drawArc(bounds, -90, 360f * Math.min(1f, value / (float) Math.max(1L, max)), false, progress);
+            label.setTextSize(dp(11)); canvas.drawText(Math.min(100, value * 100 / Math.max(1L, max)) + "%", getWidth() / 2f, getHeight() / 2f + dp(4), label);
+        }
+    }
+
+    private final class ProgressLine extends View {
+        private final Paint track = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF rect = new RectF();
+        private float fraction;
+        ProgressLine(android.content.Context context, int tint) {
+            super(context); track.setColor(Color.rgb(43, 54, 72)); fill.setColor(tint);
+        }
+        void setFraction(float fraction) { this.fraction = Math.max(0f, Math.min(1f, fraction)); invalidate(); }
+        @Override protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas); float radius = getHeight() / 2f;
+            rect.set(0, 0, getWidth(), getHeight()); canvas.drawRoundRect(rect, radius, radius, track);
+            rect.set(0, 0, Math.max(getHeight(), getWidth() * fraction), getHeight());
+            canvas.drawRoundRect(rect, radius, radius, fill);
+        }
+    }
 }

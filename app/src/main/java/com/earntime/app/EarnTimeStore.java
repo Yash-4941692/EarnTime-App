@@ -18,8 +18,15 @@ final class EarnTimeStore {
     static final String MODE_BREAK = "break";
 
     static final long SETTINGS_UNLOCK_MS = 10 * 60_000L;
+    static final int RATIO_UNCHANGED = 0;
+    static final int RATIO_UPDATED = 1;
+    static final int RATIO_NEEDS_BALANCE = 2;
+    static final int DEFAULT_STUDY_MINUTES = 60;
+    static final int DEFAULT_BREAK_MINUTES = 5;
     private static final String PREFS = "earntime_local_v2";
     private static final String BALANCE = "balance_ms";
+    private static final String RATIO_STUDY = "ratio_study_minutes";
+    private static final String RATIO_BREAK = "ratio_break_minutes";
     private static final String LAST_TICK = "last_tick_ms";
     private static final String EARN_REMAINDER = "earn_remainder";
     private static final String XP_REMAINDER = "xp_remainder";
@@ -41,8 +48,14 @@ final class EarnTimeStore {
         if (!prefs.getBoolean(INITIALIZED, false)) {
             prefs.edit().putBoolean(INITIALIZED, true)
                     .putLong(BALANCE, 5 * 60_000L)
+                    .putInt(RATIO_STUDY, DEFAULT_STUDY_MINUTES)
+                    .putInt(RATIO_BREAK, DEFAULT_BREAK_MINUTES)
                     .putLong(LAST_TICK, SystemClock.elapsedRealtime())
                     .putString(TODAY_DATE, today()).apply();
+        }
+        if (!prefs.contains(RATIO_STUDY) || !prefs.contains(RATIO_BREAK)) {
+            prefs.edit().putInt(RATIO_STUDY, DEFAULT_STUDY_MINUTES)
+                    .putInt(RATIO_BREAK, DEFAULT_BREAK_MINUTES).apply();
         }
     }
 
@@ -73,6 +86,27 @@ final class EarnTimeStore {
     }
 
     synchronized long balance() { return prefs.getLong(BALANCE, 0L); }
+    synchronized int ratioStudyMinutes() { return prefs.getInt(RATIO_STUDY, DEFAULT_STUDY_MINUTES); }
+    synchronized int ratioBreakMinutes() { return prefs.getInt(RATIO_BREAK, DEFAULT_BREAK_MINUTES); }
+
+    /** Higher break-time-per-study ratios are more permissive and unlock for ten minutes after setup. */
+    synchronized int updateEarnRatio(int studyMinutes, int breakMinutes, long elapsedNow) {
+        if (studyMinutes < 15 || studyMinutes > 180 || breakMinutes < 1 || breakMinutes > 30) return RATIO_UNCHANGED;
+        int oldStudy = ratioStudyMinutes();
+        int oldBreak = ratioBreakMinutes();
+        if (studyMinutes == oldStudy && breakMinutes == oldBreak) return RATIO_UNCHANGED;
+        checkpoint(elapsedNow);
+        boolean moreGenerous = (long) breakMinutes * oldStudy > (long) oldBreak * studyMinutes;
+        long balance = prefs.getLong(BALANCE, 0L);
+        if (prefs.getBoolean(SETUP_COMPLETE, false) && moreGenerous) {
+            if (balance < SETTINGS_UNLOCK_MS) return RATIO_NEEDS_BALANCE;
+            balance -= SETTINGS_UNLOCK_MS;
+        }
+        prefs.edit().putInt(RATIO_STUDY, studyMinutes).putInt(RATIO_BREAK, breakMinutes)
+                .putLong(BALANCE, balance).putLong(EARN_REMAINDER, 0L).putLong(LAST_TICK, elapsedNow).apply();
+        return RATIO_UPDATED;
+    }
+
     synchronized String activePackage() { return prefs.getString(ACTIVE_PACKAGE, ""); }
     synchronized long todayStudyMs() {
         resetDayIfNeeded();
@@ -96,10 +130,11 @@ final class EarnTimeStore {
 
         SharedPreferences.Editor edit = prefs.edit();
         if (studying && elapsed > 0L) {
-            // Default earn ratio: 60 study minutes earn 5 break minutes.
-            long numerator = elapsed + prefs.getLong(EARN_REMAINDER, 0L);
-            long earned = numerator / 12L;
-            edit.putLong(EARN_REMAINDER, numerator % 12L);
+            int studyMinutes = ratioStudyMinutes();
+            int breakMinutes = ratioBreakMinutes();
+            long numerator = elapsed * breakMinutes + prefs.getLong(EARN_REMAINDER, 0L);
+            long earned = numerator / studyMinutes;
+            edit.putLong(EARN_REMAINDER, numerator % studyMinutes);
             balance = Math.min(24L * 60 * 60_000L, balance + earned);
             recordStudy(edit, elapsed, System.currentTimeMillis());
         } else if (spending && elapsed > 0L) {
