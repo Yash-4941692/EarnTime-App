@@ -31,4 +31,4 @@ The sideloadable debug APK is `app/build/outputs/apk/debug/app-debug.apk`.
 
 ## Downloading the APK
 
-The GitHub Actions workflow `.github/workflows/android-apk.yml` builds the APK on branch pushes and manual runs, and makes it available as an Actions artifact. A `v*` tag additionally publishes the APK as a GitHub Release. The user requested no release upload for this build, so use the workflow artifact for direct testing; no release is created unless a version tag is pushed.
+The GitHub Actions workflow `.github/workflows/android-apk.yml` builds the APK on branch pushes and manual runs, and makes it available as an Actions artifact. On this working branch it also puts the generated APK at `handoff/EarnTime-Android-1.0.0.apk` for a normal file download. A `v*` tag additionally publishes the APK as a GitHub Release; no release is created unless a version tag is pushed.
