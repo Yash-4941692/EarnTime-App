@@ -15,6 +15,7 @@ import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -35,6 +36,8 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.core.content.FileProvider;
+
 import com.google.android.gms.auth.api.signin.GoogleSignIn;
 import com.google.android.gms.auth.api.signin.GoogleSignInAccount;
 import com.google.android.gms.auth.api.signin.GoogleSignInClient;
@@ -47,6 +50,7 @@ import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.io.File;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -76,6 +80,7 @@ public final class MainActivity extends Activity {
     private JSONArray joinedGroups = new JSONArray();
     private JSONArray discoverGroups = new JSONArray();
     private boolean groupLoading;
+    private boolean updateCheckInFlight;
     private long lastCloudSyncAt;
     private String currentTab = TAB_HOME;
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
@@ -121,6 +126,7 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         if (store != null) render();
+        if (!resumePendingUpdateInstall()) checkForAppUpdate(false);
         uiHandler.removeCallbacks(uiTicker);
         uiHandler.post(uiTicker);
     }
@@ -837,6 +843,15 @@ public final class MainActivity extends Activity {
         TextView privacy = text("App rules, balance and study logs stay on this device. If you choose Google sign-in, your display name, total EarnTime-on hours and group memberships sync to your configured Supabase database for leaderboards. Play Protect may still warn about sideloaded apps that use Accessibility; EarnTime never hides or bypasses that warning.",  12, muted, false);
         LinearLayout.LayoutParams privacyLp = wrap(); privacyLp.topMargin = dp(7); policy.addView(privacy, privacyLp);
 
+        LinearLayout updates = panel();
+        LinearLayout.LayoutParams updatesLp = match(); updatesLp.bottomMargin = dp(14); page.addView(updates, updatesLp);
+        updates.addView(text("APP UPDATES", 10, muted, true));
+        TextView updateDescription = text("EarnTime checks this project's signed update feed automatically. Android will ask you to approve an install; updates are never installed silently.", 12, muted, false);
+        LinearLayout.LayoutParams updateDescriptionLp = wrap(); updateDescriptionLp.topMargin = dp(6); updates.addView(updateDescription, updateDescriptionLp);
+        Button checkUpdates = pillButton("Check for updates", surfaceLight);
+        LinearLayout.LayoutParams checkUpdatesLp = wrap(); checkUpdatesLp.topMargin = dp(9); updates.addView(checkUpdates, checkUpdatesLp);
+        checkUpdates.setOnClickListener(v -> checkForAppUpdate(true));
+
         TextView version = text("EarnTime Android  ·  v" + getVersionName(), 11, muted, false);
         version.setGravity(Gravity.CENTER);
         page.addView(version);
@@ -902,6 +917,94 @@ public final class MainActivity extends Activity {
         if (result == EarnTimeStore.RATIO_UNCHANGED) return;
         Toast.makeText(this, "Earn ratio updated", Toast.LENGTH_SHORT).show();
         render();
+    }
+
+    private void checkForAppUpdate(boolean manual) {
+        if (updateCheckInFlight || cloudExecutor == null || cloudExecutor.isShutdown()) {
+            if (manual) Toast.makeText(this, "An update check is already running.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        android.content.SharedPreferences updatePrefs = getSharedPreferences("earntime_update_state", MODE_PRIVATE);
+        long now = System.currentTimeMillis();
+        if (!manual && now - updatePrefs.getLong("last_check_ms", 0L) < 4L * 60 * 60_000L) return;
+        updatePrefs.edit().putLong("last_check_ms", now).apply();
+        updateCheckInFlight = true;
+        if (manual) Toast.makeText(this, "Checking for updates…", Toast.LENGTH_SHORT).show();
+        cloudExecutor.execute(() -> {
+            AppUpdater.UpdateInfo update = null;
+            Exception failure = null;
+            try { update = AppUpdater.check(this); }
+            catch (Exception error) { failure = error; }
+            AppUpdater.UpdateInfo result = update;
+            Exception error = failure;
+            runOnUiThread(() -> {
+                updateCheckInFlight = false;
+                if (isFinishing()) return;
+                if (result != null) showAvailableUpdate(result);
+                else if (manual) Toast.makeText(this, error == null ? "You're on the latest version." : "Could not check for updates. Check your connection and try again.", Toast.LENGTH_LONG).show();
+            });
+        });
+    }
+
+    private void showAvailableUpdate(AppUpdater.UpdateInfo update) {
+        new AlertDialog.Builder(this)
+                .setTitle("EarnTime " + update.versionName + " is ready")
+                .setMessage("An update is available. EarnTime will download it, verify the file, then Android will ask you to approve installation. Nothing installs silently.")
+                .setPositiveButton("Download & install", (dialog, which) -> downloadAndInstall(update))
+                .setNegativeButton("Later", null)
+                .show();
+    }
+
+    private void downloadAndInstall(AppUpdater.UpdateInfo update) {
+        if (cloudExecutor == null || cloudExecutor.isShutdown()) return;
+        Toast.makeText(this, "Downloading and verifying EarnTime…", Toast.LENGTH_LONG).show();
+        cloudExecutor.execute(() -> {
+            try {
+                File apk = AppUpdater.download(this, update);
+                runOnUiThread(() -> {
+                    if (isFinishing()) return;
+                    getSharedPreferences("earntime_update_state", MODE_PRIVATE).edit()
+                            .putString("pending_install_path", apk.getAbsolutePath()).apply();
+                    resumePendingUpdateInstall();
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> {
+                    if (!isFinishing()) new AlertDialog.Builder(this).setTitle("Update download failed")
+                            .setMessage(error.getMessage() == null ? "Check your connection and try again." : error.getMessage())
+                            .setPositiveButton("OK", null).show();
+                });
+            }
+        });
+    }
+
+    private boolean resumePendingUpdateInstall() {
+        android.content.SharedPreferences prefs = getSharedPreferences("earntime_update_state", MODE_PRIVATE);
+        String path = prefs.getString("pending_install_path", "");
+        if (path.isEmpty()) return false;
+        File apk = new File(path);
+        if (!apk.isFile()) { prefs.edit().remove("pending_install_path").apply(); return false; }
+        if (!getPackageManager().canRequestPackageInstalls()) {
+            new AlertDialog.Builder(this).setTitle("Allow EarnTime to update")
+                    .setMessage("Android needs your approval before EarnTime can start an APK update. Allow installs for EarnTime in the next screen, then return here.")
+                    .setPositiveButton("Open Android settings", (dialog, which) -> {
+                        Intent settings = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                Uri.parse("package:" + getPackageName()));
+                        startActivity(settings);
+                    }).setNegativeButton("Not now", (dialog, which) -> prefs.edit().remove("pending_install_path").apply()).show();
+            return true;
+        }
+        try {
+            Uri contentUri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", apk);
+            Intent install = new Intent(Intent.ACTION_INSTALL_PACKAGE);
+            install.setDataAndType(contentUri, "application/vnd.android.package-archive");
+            install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            prefs.edit().remove("pending_install_path").apply();
+            startActivity(install);
+            return true;
+        } catch (Exception error) {
+            Toast.makeText(this, "Android could not open the installer. Check the app-install permission in Settings.", Toast.LENGTH_LONG).show();
+            return true;
+        }
     }
 
     private void showMilestoneCelebration(int hours) {
@@ -1067,8 +1170,8 @@ public final class MainActivity extends Activity {
     private String getVersionName() {
         try {
             String version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-            return version == null ? "1.0.4" : version;
-        } catch (PackageManager.NameNotFoundException ignored) { return "1.0.4"; }
+            return version == null ? "1.0.5" : version;
+        } catch (PackageManager.NameNotFoundException ignored) { return "1.0.5"; }
     }
 
     private Button smallStepButton(String label) {

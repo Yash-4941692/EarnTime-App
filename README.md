@@ -13,9 +13,9 @@ A native Android focus and screen-time app inspired by the [EarnTime Chrome exte
 
 ## App navigation and EarnTime switch
 
-The app has five bottom-navigation pages: **Home** (live wallet, on/off switch, total enabled hours, milestone progress), **Apps** (searchable installed-app categories), **Insights** (today's focus, streak, XP and next-level progress), **Groups** (Google login, public/private groups, invites and leaderboards), and **Settings** (study-to-break ratio and access/privacy controls). The ratio controls allow 15–180 study minutes and 1–30 earned minutes.
+The app has five bottom-navigation pages: **Home** (live wallet, on/off switch, total enabled hours, milestone progress), **Apps** (searchable installed-app categories), **Insights** (today's focus, streak, XP and next-level progress), **Groups** (Google login, public/private groups, invites and leaderboards), and **Settings** (study-to-break ratio, access/privacy controls, and update check). The ratio controls allow 15–180 study minutes and 1–30 earned minutes.
 
-The Home switch pauses/resumes all EarnTime tracking and blocking. While switched on, total enabled time counts toward one-time 50, 100, 200, 500 and 1,000-hour celebrations; each awards bonus XP and break minutes. When switched off, time does not accrue, and EarnTime does not block apps.
+The Home switch pauses/resumes all EarnTime tracking and blocking. While switched on, total enabled time counts toward one-time 50, 100, 200, 500 and 1,000-hour celebrations; each awards bonus XP and break minutes. When switched off, time does not accrue, and EarnTime does not block apps. EarnTime checks the branch update manifest on launch (at most once every four hours), downloads and checksum-verifies newer APKs, then asks Android to show its normal install confirmation. Android requires the user to approve each install; silent installation is not available to sideloaded apps.
 
 ## Supabase social groups setup
 
@@ -47,4 +47,4 @@ The current sideloadable APK is built from the non-debuggable `release` variant 
 
 ## Downloading the APK
 
-The GitHub Actions workflow `.github/workflows/android-apk.yml` builds the APK on branch pushes and manual runs, and makes it available as an Actions artifact. On the active build branch it also puts the generated APK at `handoff/EarnTime-Android-1.0.4.apk` for a normal file download. A `v*` tag additionally publishes the APK as a GitHub Release; no release is created unless a version tag is pushed.
+The GitHub Actions workflow `.github/workflows/android-apk.yml` builds the APK on branch pushes and manual runs, and makes it available as an Actions artifact. On the active build branch it also puts the generated APK at `handoff/EarnTime-Android-1.0.5.apk` for a normal file download. A `v*` tag additionally publishes the APK as a GitHub Release; no release is created unless a version tag is pushed.

@@ -83,7 +83,9 @@ jobs:
         id: apk
         run: |
           VERSION=$(sed -n "s/.*versionName '\([^']*\)'.*/\1/p" app/build.gradle)
+          VERSION_CODE=$(sed -n "s/.*versionCode \([0-9]*\).*/\1/p" app/build.gradle)
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
           cp app/build/outputs/apk/release/app-release.apk "EarnTime-Android-${VERSION}.apk"
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
@@ -96,7 +98,13 @@ jobs:
         run: |
           mkdir -p handoff
           rm -f handoff/EarnTime-Android-*.apk
-          cp app/build/outputs/apk/release/app-release.apk "handoff/EarnTime-Android-${{ steps.apk.outputs.version }}.apk"
+          APK_NAME="EarnTime-Android-${{ steps.apk.outputs.version }}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "handoff/${APK_NAME}"
+          APK_SHA256=$(sha256sum "handoff/${APK_NAME}" | cut -d ' ' -f 1)
+          APK_URL="https://github.com/${GITHUB_REPOSITORY}/raw/refs/heads/${GITHUB_REF_NAME}/handoff/${APK_NAME}"
+          printf '{"versionCode":%s,"versionName":"%s","apkUrl":"%s","sha256":"%s"}\n' \
+            "${{ steps.apk.outputs.version_code }}" "${{ steps.apk.outputs.version }}" "$APK_URL" "$APK_SHA256" \
+            > handoff/update.json
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A handoff/
