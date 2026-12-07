@@ -27,21 +27,36 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+
+import com.google.android.gms.auth.api.signin.GoogleSignIn;
+import com.google.android.gms.auth.api.signin.GoogleSignInAccount;
+import com.google.android.gms.auth.api.signin.GoogleSignInClient;
+import com.google.android.gms.auth.api.signin.GoogleSignInOptions;
+import com.google.android.gms.common.api.ApiException;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
-/** Native EarnTime dashboard with separate Home, Apps, Insights, and Settings pages. */
+/** Native EarnTime dashboard with Home, Apps, Insights, Groups, and Settings pages. */
 public final class MainActivity extends Activity {
     private static final String TAB_HOME = "home";
     private static final String TAB_APPS = "apps";
     private static final String TAB_INSIGHTS = "insights";
+    private static final String TAB_GROUPS = "groups";
     private static final String TAB_SETTINGS = "settings";
+    private static final int REQUEST_GOOGLE_SIGN_IN = 503;
 
     private final int bg = Color.rgb(9, 14, 25);
     private final int surface = Color.rgb(19, 28, 45);
@@ -53,6 +68,13 @@ public final class MainActivity extends Activity {
     private final int gold = Color.rgb(255, 201, 115);
 
     private EarnTimeStore store;
+    private SupabaseRepository cloud;
+    private GoogleSignInClient googleSignInClient;
+    private ExecutorService cloudExecutor;
+    private JSONArray joinedGroups = new JSONArray();
+    private JSONArray discoverGroups = new JSONArray();
+    private boolean groupLoading;
+    private long lastCloudSyncAt;
     private String currentTab = TAB_HOME;
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private TextView balanceValue;
@@ -60,7 +82,10 @@ public final class MainActivity extends Activity {
     private TextView streakValue;
     private TextView xpValue;
     private TextView categoryBalanceValue;
+    private TextView trackingTimeValue;
+    private TextView nextMilestoneValue;
     private ProgressRing balanceRing;
+    private boolean milestoneDialogVisible;
     private ProgressLine dailyProgress;
     private TextView dailyProgressText;
     private int draftStudyMinutes;
@@ -73,6 +98,8 @@ public final class MainActivity extends Activity {
     private final Runnable uiTicker = new Runnable() {
         @Override public void run() {
             updateLiveValues();
+            int milestone = store == null ? 0 : store.claimNextTrackingMilestone();
+            if (milestone > 0 && !milestoneDialogVisible) showMilestoneCelebration(milestone);
             uiHandler.postDelayed(this, 1000L);
         }
     };
@@ -80,6 +107,12 @@ public final class MainActivity extends Activity {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         store = new EarnTimeStore(this);
+        cloud = new SupabaseRepository(this);
+        cloudExecutor = Executors.newSingleThreadExecutor();
+        GoogleSignInOptions.Builder signInBuilder = new GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN).requestEmail();
+        if (!BuildConfig.GOOGLE_WEB_CLIENT_ID.isEmpty()) signInBuilder.requestIdToken(BuildConfig.GOOGLE_WEB_CLIENT_ID);
+        GoogleSignInOptions signInOptions = signInBuilder.build();
+        googleSignInClient = GoogleSignIn.getClient(this, signInOptions);
         render();
     }
 
@@ -95,6 +128,33 @@ public final class MainActivity extends Activity {
         super.onPause();
     }
 
+    @Override protected void onDestroy() {
+        if (cloudExecutor != null) cloudExecutor.shutdownNow();
+        super.onDestroy();
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQUEST_GOOGLE_SIGN_IN || data == null) return;
+        try {
+            GoogleSignInAccount account = GoogleSignIn.getSignedInAccountFromIntent(data).getResult(ApiException.class);
+            if (account == null || account.getIdToken() == null) {
+                showCloudError("Google did not return an ID token. Check the configured Web OAuth client ID.");
+                return;
+            }
+            setGroupLoading(true);
+            cloudExecutor.execute(() -> {
+                try {
+                    cloud.signInWithGoogleIdToken(account.getIdToken(), account.getDisplayName(), account.getEmail());
+                    cloud.refreshProfileTime(store.trackingTimeMs());
+                    runOnUiThread(() -> { groupLoading = false; Toast.makeText(this, "Signed in with Google", Toast.LENGTH_SHORT).show(); refreshGroups(); });
+                } catch (Exception error) { runOnUiThread(() -> { groupLoading = false; showCloudError(error.getMessage()); render(); }); }
+            });
+        } catch (ApiException error) {
+            showCloudError("Google sign-in did not complete (" + error.getStatusCode() + ").");
+        }
+    }
+
     @Override public void onBackPressed() {
         if (!TAB_HOME.equals(currentTab)) {
             currentTab = TAB_HOME;
@@ -106,7 +166,8 @@ public final class MainActivity extends Activity {
 
     private void render() {
         balanceValue = null; todayValue = null; streakValue = null; xpValue = null;
-        categoryBalanceValue = null; balanceRing = null; dailyProgress = null; dailyProgressText = null;
+        categoryBalanceValue = null; trackingTimeValue = null; nextMilestoneValue = null;
+        balanceRing = null; dailyProgress = null; dailyProgressText = null;
         getWindow().setStatusBarColor(bg);
         getWindow().setNavigationBarColor(bg);
         getWindow().getDecorView().setSystemUiVisibility(0);
@@ -146,6 +207,7 @@ public final class MainActivity extends Activity {
         if (TAB_HOME.equals(currentTab)) renderHome(page);
         else if (TAB_APPS.equals(currentTab)) renderApps(page);
         else if (TAB_INSIGHTS.equals(currentTab)) renderInsights(page);
+        else if (TAB_GROUPS.equals(currentTab)) renderGroups(page);
         else renderSettings(page);
 
         root.addView(buildBottomNavigation());
@@ -155,6 +217,7 @@ public final class MainActivity extends Activity {
     private String tabSubtitle() {
         if (TAB_APPS.equals(currentTab)) return "Your app rules";
         if (TAB_INSIGHTS.equals(currentTab)) return "Your progress";
+        if (TAB_GROUPS.equals(currentTab)) return "Focus together";
         if (TAB_SETTINGS.equals(currentTab)) return "Make EarnTime yours";
         return "FOCUS THAT FEELS GOOD";
     }
@@ -182,6 +245,33 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams ringLp = new LinearLayout.LayoutParams(dp(94), dp(94));
         ringLp.leftMargin = dp(8); hero.addView(balanceRing, ringLp);
         LinearLayout.LayoutParams heroLp = match(); heroLp.bottomMargin = dp(16); page.addView(hero, heroLp);
+
+        LinearLayout tracking = panel();
+        tracking.setOrientation(LinearLayout.HORIZONTAL);
+        tracking.setGravity(Gravity.CENTER_VERTICAL);
+        tracking.addView(text("EARN TIME TRACKING", 10, muted, true));
+        View trackingSpacer = new View(this);
+        tracking.addView(trackingSpacer, new LinearLayout.LayoutParams(0, 1, 1f));
+        Button trackingToggle = pillButton(store.trackingEnabled() ? "ON  ·  Tap to pause" : "OFF  ·  Tap to start",
+                store.trackingEnabled() ? Color.rgb(35, 75, 74) : surfaceLight);
+        tracking.addView(trackingToggle);
+        trackingToggle.setOnClickListener(v -> {
+            boolean turnOn = !store.trackingEnabled();
+            store.setTrackingEnabled(turnOn, SystemClock.elapsedRealtime());
+            Toast.makeText(this, turnOn ? "EarnTime is on. Your enabled time is counting." : "EarnTime paused. No tracking or blocking while off.", Toast.LENGTH_LONG).show();
+            render();
+        });
+        LinearLayout.LayoutParams trackingLp = match(); trackingLp.bottomMargin = dp(12); page.addView(tracking, trackingLp);
+        LinearLayout hoursCard = panel();
+        hoursCard.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout hourRow = new LinearLayout(this); hourRow.setGravity(Gravity.CENTER_VERTICAL);
+        hourRow.addView(text("TOTAL TIME ON", 10, muted, true));
+        View hourSpacer = new View(this); hourRow.addView(hourSpacer, new LinearLayout.LayoutParams(0, 1, 1f));
+        trackingTimeValue = text(EarnTimeStore.formatDuration(store.trackingTimeMs()), 17, mint, true);
+        hourRow.addView(trackingTimeValue); hoursCard.addView(hourRow);
+        nextMilestoneValue = text("Next celebration: " + store.nextTrackingMilestoneHours() + " hours  ·  earn bonus time + XP", 12, white, true);
+        LinearLayout.LayoutParams milestoneLp = wrap(); milestoneLp.topMargin = dp(8); hoursCard.addView(nextMilestoneValue, milestoneLp);
+        LinearLayout.LayoutParams hoursLp = match(); hoursLp.bottomMargin = dp(16); page.addView(hoursCard, hoursLp);
 
         TextView section = text("TODAY, IN MOTION", 11, muted, true);
         LinearLayout.LayoutParams sectionLp = wrap(); sectionLp.bottomMargin = dp(9); page.addView(section, sectionLp);
@@ -412,6 +502,236 @@ public final class MainActivity extends Activity {
         return card;
     }
 
+    private void renderGroups(LinearLayout page) {
+        page.addView(text("COMMUNITY", 11, mint, true));
+        TextView title = text("A little focus\ngoes a long way.", 29, white, true);
+        LinearLayout.LayoutParams titleLp = wrap(); titleLp.topMargin = dp(5); page.addView(title, titleLp);
+        TextView intro = text("Create a crew, invite friends, and see who has kept EarnTime on the longest.", 14, muted, false);
+        LinearLayout.LayoutParams introLp = wrap(); introLp.topMargin = dp(6); introLp.bottomMargin = dp(15); page.addView(intro, introLp);
+
+        if (!cloud.isConfigured()) {
+            LinearLayout setup = panel();
+            setup.addView(text("CONNECT YOUR SUPABASE PROJECT", 10, gold, true));
+            TextView message = text("Google login and shared groups are ready to connect, but this APK needs your Supabase Project URL, anon/publishable key, and Google Web OAuth Client ID. Set SUPABASE_URL, SUPABASE_ANON_KEY, and GOOGLE_WEB_CLIENT_ID in the build environment. Run supabase/schema.sql in the Supabase SQL Editor and enable Google as an Auth provider.", 13, white, false);
+            LinearLayout.LayoutParams msgLp = wrap(); msgLp.topMargin = dp(8); setup.addView(message, msgLp);
+            LinearLayout.LayoutParams setupLp = match(); page.addView(setup, setupLp);
+            return;
+        }
+        if (!cloud.isSignedIn()) {
+            LinearLayout login = gradientPanel(new int[]{Color.rgb(27, 51, 61), Color.rgb(25, 33, 55)}, 24);
+            login.setOrientation(LinearLayout.VERTICAL);
+            login.addView(text("ONE ACCOUNT, ALL YOUR GROUPS", 10, mint, true));
+            TextView loginNote = text("Sign in with Google to save your on-time score to Supabase, create or find groups, and invite your friends.", 13, white, false);
+            LinearLayout.LayoutParams noteLp = wrap(); noteLp.topMargin = dp(8); login.addView(loginNote, noteLp);
+            Button signIn = pillButton(groupLoading ? "Connecting…" : "Continue with Google", mint);
+            LinearLayout.LayoutParams signInLp = wrap(); signInLp.topMargin = dp(12); login.addView(signIn, signInLp);
+            signIn.setEnabled(!groupLoading);
+            signIn.setOnClickListener(v -> {
+                if (googleSignInClient == null) { showCloudError("Google sign-in is not configured for this build."); return; }
+                startActivityForResult(googleSignInClient.getSignInIntent(), REQUEST_GOOGLE_SIGN_IN);
+            });
+            LinearLayout.LayoutParams loginLp = match(); page.addView(login, loginLp);
+            return;
+        }
+
+        LinearLayout account = panel();
+        LinearLayout accountTop = new LinearLayout(this); accountTop.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout accountCopy = new LinearLayout(this); accountCopy.setOrientation(LinearLayout.VERTICAL);
+        accountCopy.addView(text("SIGNED IN WITH GOOGLE", 9, muted, true));
+        TextView accountName = text(cloud.displayName(), 15, white, true);
+        LinearLayout.LayoutParams nameLp = wrap(); nameLp.topMargin = dp(4); accountCopy.addView(accountName, nameLp);
+        accountTop.addView(accountCopy, new LinearLayout.LayoutParams(0, -2, 1f));
+        Button signOut = pillButton("Sign out", surfaceLight); signOut.setTextSize(10); accountTop.addView(signOut);
+        signOut.setOnClickListener(v -> {
+            cloud.signOut();
+            if (googleSignInClient != null) googleSignInClient.signOut();
+            joinedGroups = new JSONArray(); discoverGroups = new JSONArray(); render();
+        });
+        account.addView(accountTop);
+        TextView onTime = text("Your synced on-time  ·  " + EarnTimeStore.formatDuration(store.trackingTimeMs()), 12, mint, true);
+        LinearLayout.LayoutParams onLp = wrap(); onLp.topMargin = dp(7); account.addView(onTime, onLp);
+        LinearLayout.LayoutParams accountLp = match(); accountLp.bottomMargin = dp(13); page.addView(account, accountLp);
+
+        LinearLayout actions = new LinearLayout(this);
+        Button create = pillButton("＋ Create a group", mint);
+        Button join = pillButton("Join by invite code", surfaceLight);
+        actions.addView(create, new LinearLayout.LayoutParams(0, dp(48), 1f));
+        LinearLayout.LayoutParams actionGap = new LinearLayout.LayoutParams(dp(9), 1); actions.addView(new View(this), actionGap);
+        actions.addView(join, new LinearLayout.LayoutParams(0, dp(48), 1f));
+        LinearLayout.LayoutParams actionsLp = match(); actionsLp.bottomMargin = dp(16); page.addView(actions, actionsLp);
+        create.setOnClickListener(v -> showCreateGroupDialog());
+        join.setOnClickListener(v -> showJoinGroupDialog());
+
+        page.addView(text(groupLoading ? "YOUR GROUPS  ·  LOADING" : "YOUR GROUPS", 11, muted, true));
+        if (joinedGroups.length() == 0) {
+            TextView empty = text(groupLoading ? "Fetching your groups…" : "No groups yet. Create one or join with a friend's invite code.", 13, muted, false);
+            LinearLayout.LayoutParams emptyLp = wrap(); emptyLp.topMargin = dp(9); emptyLp.bottomMargin = dp(13); page.addView(empty, emptyLp);
+        }
+        for (int i = 0; i < joinedGroups.length(); i++) {
+            JSONObject row = joinedGroups.optJSONObject(i);
+            if (row == null) continue;
+            JSONObject group = row.optJSONObject("groups");
+            if (group == null || group.isNull("id")) continue;
+            addGroupCard(page, group, true);
+        }
+
+        TextView publicHeading = text("PUBLIC GROUPS TO JOIN", 11, muted, true);
+        LinearLayout.LayoutParams publicLp = wrap(); publicLp.topMargin = dp(8); publicLp.bottomMargin = dp(8); page.addView(publicHeading, publicLp);
+        for (int i = 0; i < discoverGroups.length(); i++) {
+            JSONObject group = discoverGroups.optJSONObject(i);
+            if (group == null || group.optString("created_by").equals(cloud.userId())) continue;
+            boolean alreadyMember = containsGroup(joinedGroups, group.optString("id"));
+            if (alreadyMember) continue;
+            addGroupCard(page, group, false);
+        }
+    }
+
+    private void addGroupCard(LinearLayout page, JSONObject group, boolean member) {
+        String groupId = group.optString("id");
+        String name = group.optString("name", "Focus group");
+        String visibility = group.optString("visibility", "public");
+        LinearLayout card = panel();
+        LinearLayout.LayoutParams cardLp = match(); cardLp.bottomMargin = dp(9); page.addView(card, cardLp);
+        LinearLayout heading = new LinearLayout(this); heading.setGravity(Gravity.CENTER_VERTICAL);
+        TextView groupName = text(name, 15, white, true); heading.addView(groupName, new LinearLayout.LayoutParams(0, -2, 1f));
+        heading.addView(text("private".equals(visibility) ? "PRIVATE" : "PUBLIC", 9, "private".equals(visibility) ? gold : mint, true));
+        card.addView(heading);
+        TextView hint = text(member ? "Compete on total EarnTime on-hours" : "Open group · join the leaderboard", 11, muted, false);
+        LinearLayout.LayoutParams hintLp = wrap(); hintLp.topMargin = dp(4); card.addView(hint, hintLp);
+        LinearLayout buttons = new LinearLayout(this);
+        LinearLayout.LayoutParams buttonsLp = wrap(); buttonsLp.topMargin = dp(9); card.addView(buttons, buttonsLp);
+        if (member) {
+            Button leaderboard = pillButton("Leaderboard", surfaceLight);
+            Button invite = pillButton("Invite friends", surfaceLight);
+            buttons.addView(leaderboard);
+            LinearLayout.LayoutParams inviteGap = new LinearLayout.LayoutParams(dp(8), 1); buttons.addView(new View(this), inviteGap);
+            buttons.addView(invite);
+            leaderboard.setOnClickListener(v -> loadLeaderboard(groupId, name));
+            invite.setOnClickListener(v -> shareInvite(groupId, name));
+        } else {
+            Button join = pillButton("Join group", mint);
+            buttons.addView(join);
+            join.setOnClickListener(v -> performCloud("Joining group…", () -> cloud.joinPublicGroup(groupId)));
+        }
+    }
+
+    private boolean containsGroup(JSONArray membershipRows, String id) {
+        for (int i = 0; i < membershipRows.length(); i++) {
+            JSONObject row = membershipRows.optJSONObject(i);
+            JSONObject group = row == null ? null : row.optJSONObject("groups");
+            if (group != null && id.equals(group.optString("id"))) return true;
+        }
+        return false;
+    }
+
+    private void showCreateGroupDialog() {
+        LinearLayout form = new LinearLayout(this); form.setOrientation(LinearLayout.VERTICAL); form.setPadding(dp(22), dp(8), dp(22), 0);
+        EditText name = new EditText(this); name.setSingleLine(true); name.setHint("Group name"); name.setTextColor(white); name.setHintTextColor(muted); form.addView(name);
+        RadioGroup visibility = new RadioGroup(this); visibility.setOrientation(RadioGroup.HORIZONTAL);
+        RadioButton publicOption = new RadioButton(this); publicOption.setText("Public"); publicOption.setTextColor(white); publicOption.setId(View.generateViewId());
+        RadioButton privateOption = new RadioButton(this); privateOption.setText("Private"); privateOption.setTextColor(white); privateOption.setId(View.generateViewId());
+        visibility.addView(publicOption); visibility.addView(privateOption); publicOption.setChecked(true); form.addView(visibility);
+        new AlertDialog.Builder(this).setTitle("Create a focus group").setView(form)
+                .setPositiveButton("Create", (dialog, which) -> {
+                    String groupName = name.getText().toString().trim();
+                    if (groupName.length() < 2) { showCloudError("Use at least two characters for the group name."); return; }
+                    boolean isPublic = publicOption.isChecked();
+                    performCloud("Creating group…", () -> cloud.createGroup(groupName, isPublic));
+                }).setNegativeButton("Cancel", null).show();
+    }
+
+    private void showJoinGroupDialog() {
+        EditText code = new EditText(this); code.setSingleLine(true); code.setHint("Invite code"); code.setTextColor(white); code.setHintTextColor(muted);
+        new AlertDialog.Builder(this).setTitle("Join with an invite code").setView(code)
+                .setPositiveButton("Join", (dialog, which) -> {
+                    String invite = code.getText().toString().trim();
+                    if (invite.isEmpty()) { showCloudError("Enter your friend's invite code."); return; }
+                    performCloud("Joining group…", () -> cloud.joinPrivateGroup(invite));
+                }).setNegativeButton("Cancel", null).show();
+    }
+
+    private interface CloudAction { void run() throws Exception; }
+
+    private void performCloud(String progressMessage, CloudAction action) {
+        if (groupLoading) return;
+        groupLoading = true; render();
+        cloudExecutor.execute(() -> {
+            try {
+                action.run();
+                runOnUiThread(() -> {
+                    groupLoading = false;
+                    Toast.makeText(this, progressMessage.replace("…", " complete"), Toast.LENGTH_SHORT).show();
+                    refreshGroups();
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> { groupLoading = false; showCloudError(error.getMessage()); render(); });
+            }
+        });
+    }
+
+    private void setGroupLoading(boolean loading) { groupLoading = loading; if (TAB_GROUPS.equals(currentTab)) render(); }
+
+    private void refreshGroups() {
+        if (cloud == null || !cloud.isConfigured() || !cloud.isSignedIn() || cloudExecutor == null || cloudExecutor.isShutdown()) return;
+        groupLoading = true;
+        cloudExecutor.execute(() -> {
+            try {
+                JSONArray memberships = cloud.myGroups();
+                JSONArray publicList = cloud.publicGroups();
+                runOnUiThread(() -> {
+                    joinedGroups = memberships; discoverGroups = publicList; groupLoading = false;
+                    if (TAB_GROUPS.equals(currentTab)) render();
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> { groupLoading = false; if (TAB_GROUPS.equals(currentTab)) { render(); showCloudError(error.getMessage()); } });
+            }
+        });
+    }
+
+    private void loadLeaderboard(String groupId, String groupName) {
+        if (groupLoading) return;
+        groupLoading = true;
+        cloudExecutor.execute(() -> {
+            try {
+                JSONArray results = cloud.leaderboard(groupId);
+                runOnUiThread(() -> {
+                    groupLoading = false;
+                    StringBuilder board = new StringBuilder();
+                    for (int i = 0; i < results.length(); i++) {
+                        JSONObject row = results.optJSONObject(i); JSONObject profile = row == null ? null : row.optJSONObject("profiles");
+                        if (profile == null) continue;
+                        board.append(i + 1).append(". ").append(profile.optString("display_name", "Member"))
+                                .append("  ·  ").append(EarnTimeStore.formatDuration(profile.optLong("total_on_ms"))).append('\n');
+                    }
+                    if (board.length() == 0) board.append("No member scores yet. Keep EarnTime on to appear here!");
+                    new AlertDialog.Builder(this).setTitle(groupName + " leaderboard").setMessage(board.toString()).setPositiveButton("Done", null).show();
+                });
+            } catch (Exception error) { runOnUiThread(() -> { groupLoading = false; showCloudError(error.getMessage()); }); }
+        });
+    }
+
+    private void shareInvite(String groupId, String groupName) {
+        if (groupLoading) return;
+        groupLoading = true;
+        cloudExecutor.execute(() -> {
+            try {
+                String code = cloud.inviteCode(groupId);
+                runOnUiThread(() -> {
+                    groupLoading = false;
+                    Intent share = new Intent(Intent.ACTION_SEND); share.setType("text/plain");
+                    share.putExtra(Intent.EXTRA_SUBJECT, "Join my EarnTime focus group");
+                    share.putExtra(Intent.EXTRA_TEXT, "Join my EarnTime group \"" + groupName + "\" and compete on focused on-time. Open EarnTime → Groups → Join by invite code, then enter: " + code);
+                    startActivity(Intent.createChooser(share, "Invite friends"));
+                });
+            } catch (Exception error) { runOnUiThread(() -> { groupLoading = false; showCloudError(error.getMessage()); }); }
+        });
+    }
+
+    private void showCloudError(String message) {
+        String safe = message == null || message.trim().isEmpty() ? "Please try again." : message;
+        Toast.makeText(this, safe, Toast.LENGTH_LONG).show();
+    }
+
     private void renderSettings(LinearLayout page) {
         page.addView(text("PERSONALIZE", 11, mint, true));
         TextView title = text("Your rules.\nYour rhythm.", 29, white, true);
@@ -456,7 +776,7 @@ public final class MainActivity extends Activity {
         LinearLayout policy = panel();
         LinearLayout.LayoutParams policyLp = match(); policyLp.bottomMargin = dp(15); page.addView(policy, policyLp);
         policy.addView(text("PRIVACY & PROTECTION", 10, muted, true));
-        TextView privacy = text("Your app rules, balance, study time and streak stay on this device. Play Protect may still warn about sideloaded apps that use Accessibility. EarnTime never tries to hide or bypass that warning.", 12, muted, false);
+        TextView privacy = text("App rules, balance and study logs stay on this device. If you choose Google sign-in, your display name, total EarnTime-on hours and group memberships sync to your configured Supabase database for leaderboards. Play Protect may still warn about sideloaded apps that use Accessibility; EarnTime never hides or bypasses that warning.",  12, muted, false);
         LinearLayout.LayoutParams privacyLp = wrap(); privacyLp.topMargin = dp(7); policy.addView(privacy, privacyLp);
 
         TextView version = text("EarnTime Android  ·  v" + getVersionName(), 11, muted, false);
@@ -526,12 +846,38 @@ public final class MainActivity extends Activity {
         render();
     }
 
+    private void showMilestoneCelebration(int hours) {
+        milestoneDialogVisible = true;
+        int bonusMinutes;
+        int bonusXp;
+        if (hours == 50) { bonusMinutes = 15; bonusXp = 50; }
+        else if (hours == 100) { bonusMinutes = 30; bonusXp = 100; }
+        else if (hours == 200) { bonusMinutes = 60; bonusXp = 200; }
+        else if (hours == 500) { bonusMinutes = 120; bonusXp = 500; }
+        else { bonusMinutes = 240; bonusXp = 1000; }
+        new AlertDialog.Builder(this)
+                .setTitle("Amazing — " + hours + " hours on!")
+                .setMessage("You kept EarnTime on for " + hours + " hours. That's a serious commitment to your goals.\n\nMilestone reward: " + bonusMinutes + " bonus break minutes and " + bonusXp + " XP. Keep the momentum going!")
+                .setPositiveButton("Claim celebration", (dialog, which) -> {
+                    milestoneDialogVisible = false;
+                    updateLiveValues();
+                })
+                .setOnCancelListener(dialog -> milestoneDialogVisible = false)
+                .show();
+    }
+
     private void updateLiveValues() {
         if (store == null) return;
         String balance = EarnTimeStore.formatDuration(store.balance());
         if (balanceValue != null) balanceValue.setText(balance);
         if (balanceRing != null) balanceRing.setValue(store.balance());
         if (categoryBalanceValue != null) categoryBalanceValue.setText("WALLET  ·  " + balance);
+        if (trackingTimeValue != null) trackingTimeValue.setText(EarnTimeStore.formatDuration(store.trackingTimeMs()));
+        if (nextMilestoneValue != null) {
+            int next = store.nextTrackingMilestoneHours();
+            nextMilestoneValue.setText(next == 0 ? "All celebrations unlocked — amazing work!"
+                    : "Next celebration: " + next + " hours  ·  earn bonus time + XP");
+        }
         if (todayValue != null) todayValue.setText(EarnTimeStore.formatDuration(store.todayStudyMs()));
         if (streakValue != null) streakValue.setText(store.streak() + " days");
         if (xpValue != null) {
@@ -541,6 +887,13 @@ public final class MainActivity extends Activity {
         }
         if (dailyProgress != null) dailyProgress.setFraction(Math.min(1f, store.todayStudyMs() / (60f * 60_000f)));
         if (dailyProgressText != null) dailyProgressText.setText(goalText());
+        long now = SystemClock.elapsedRealtime();
+        if (cloud != null && cloud.isConfigured() && cloud.isSignedIn()
+                && now - lastCloudSyncAt >= 60_000L && cloudExecutor != null && !cloudExecutor.isShutdown()) {
+            lastCloudSyncAt = now;
+            long onTime = store.trackingTimeMs();
+            cloudExecutor.execute(() -> { try { cloud.refreshProfileTime(onTime); } catch (Exception ignored) { } });
+        }
     }
 
     private LinearLayout buildBottomNavigation() {
@@ -552,9 +905,9 @@ public final class MainActivity extends Activity {
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setPadding(dp(5), dp(5), dp(5), dp(5));
         bar.setBackground(surfaceDrawable(Color.rgb(18, 26, 41), 24));
-        String[] tabs = {TAB_HOME, TAB_APPS, TAB_INSIGHTS, TAB_SETTINGS};
-        String[] labels = {"Home", "Apps", "Insights", "Settings"};
-        String[] icons = {"⌂", "▦", "◷", "⚙"};
+        String[] tabs = {TAB_HOME, TAB_APPS, TAB_INSIGHTS, TAB_GROUPS, TAB_SETTINGS};
+        String[] labels = {"Home", "Apps", "Insights", "Groups", "Settings"};
+        String[] icons = {"⌂", "▦", "◷", "♧", "⚙"};
         for (int i = 0; i < tabs.length; i++) {
             final String tab = tabs[i];
             boolean selected = tab.equals(currentTab);
@@ -635,20 +988,24 @@ public final class MainActivity extends Activity {
     private void showAccessDisclosure() {
         new AlertDialog.Builder(this)
                 .setTitle("Why EarnTime needs Accessibility")
-                .setMessage("EarnTime uses the service to detect the foreground app and draw a blocker when earned time runs out. In YouTube only, it checks accessibility labels and view IDs to recognize Home and send you to Search. EarnTime does not collect passwords, capture screenshots, save page text, or send data off this device. Android displays a system permission warning for Accessibility, and Play Protect may separately warn about sideloaded apps. EarnTime cannot bypass Play Protect; do not disable it globally.")
+                .setMessage("EarnTime uses the service to detect the foreground app and draw a blocker when earned time runs out. In YouTube only, it checks accessibility labels and view IDs to recognize Home and send you to Search. EarnTime does not collect passwords, capture screenshots, save page text, or send screen content off this device. If you opt into Google sign-in, only your profile name, cumulative enabled hours, and group/leaderboard data are sent to the configured Supabase project. Android displays a system permission warning for Accessibility, and Play Protect may separately warn about sideloaded apps. EarnTime cannot bypass Play Protect; do not disable it globally.")
                 .setPositiveButton("Continue to Android Settings", (dialog, which) ->
                         startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)))
                 .setNegativeButton("Cancel", null)
                 .show();
     }
 
-    private void goTo(String tab) { currentTab = tab; render(); }
+    private void goTo(String tab) {
+        currentTab = tab;
+        render();
+        if (TAB_GROUPS.equals(tab)) refreshGroups();
+    }
 
     private String getVersionName() {
         try {
             String version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-            return version == null ? "1.0.1" : version;
-        } catch (PackageManager.NameNotFoundException ignored) { return "1.0.1"; }
+            return version == null ? "1.0.3" : version;
+        } catch (PackageManager.NameNotFoundException ignored) { return "1.0.3"; }
     }
 
     private Button smallStepButton(String label) {

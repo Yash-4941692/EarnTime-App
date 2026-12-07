@@ -35,6 +35,9 @@ jobs:
       - name: Build non-debuggable APK
         env:
           GH_TOKEN: ${{ github.token }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          GOOGLE_WEB_CLIENT_ID: ${{ secrets.GOOGLE_WEB_CLIENT_ID }}
         run: |
           set +e
           gradle --no-daemon assembleRelease --stacktrace > "$RUNNER_TEMP/gradle-build.log" 2>&1

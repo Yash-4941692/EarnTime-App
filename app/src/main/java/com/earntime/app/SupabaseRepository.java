@@ -1,0 +1,177 @@
+package com.earntime.app;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+
+/** Small Supabase Auth/PostgREST client. Calls are made off the main thread by MainActivity. */
+final class SupabaseRepository {
+    private static final String PREFS = "earntime_cloud_session";
+    private final SharedPreferences session;
+    private final String baseUrl = BuildConfig.SUPABASE_URL == null ? "" : BuildConfig.SUPABASE_URL.replaceAll("/+$", "");
+    private final String anonKey = BuildConfig.SUPABASE_ANON_KEY == null ? "" : BuildConfig.SUPABASE_ANON_KEY;
+
+    SupabaseRepository(Context context) {
+        session = context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+
+    boolean isConfigured() {
+        return baseUrl.startsWith("https://") && !anonKey.isEmpty() && !BuildConfig.GOOGLE_WEB_CLIENT_ID.isEmpty();
+    }
+
+    boolean isSignedIn() { return !session.getString("access_token", "").isEmpty(); }
+    String userId() { return session.getString("user_id", ""); }
+    String displayName() { return session.getString("display_name", ""); }
+
+    JSONObject signInWithGoogleIdToken(String idToken, String name, String email) throws Exception {
+        JSONObject request = new JSONObject();
+        request.put("provider", "google");
+        request.put("id_token", idToken);
+        JSONObject response = call("/auth/v1/token?grant_type=id_token", "POST", request, false, false);
+        JSONObject user = response.optJSONObject("user");
+        if (user == null) throw new IllegalStateException("Supabase did not return a signed-in user.");
+        String id = user.getString("id");
+        String preferred = name == null || name.trim().isEmpty() ? email : name;
+        session.edit().putString("access_token", response.getString("access_token"))
+                .putString("refresh_token", response.optString("refresh_token", ""))
+                .putString("user_id", id).putString("display_name", preferred)
+                .putLong("session_time", System.currentTimeMillis()).apply();
+        JSONArray existing = array(call("/rest/v1/profiles?select=id&id=eq." + encode(id) + "&limit=1", "GET", null, true, false));
+        if (existing.length() == 0) {
+            JSONObject profile = new JSONObject(); profile.put("id", id); profile.put("display_name", preferred); profile.put("total_on_ms", 0);
+            call("/rest/v1/profiles?on_conflict=id", "POST", profile, true, true);
+        }
+        return user;
+    }
+
+    void signOut() {
+        session.edit().clear().apply();
+    }
+
+    void refreshProfileTime(long totalOnMs) throws Exception {
+        JSONObject profile = new JSONObject(); profile.put("id", userId());
+        profile.put("display_name", displayName()); profile.put("total_on_ms", Math.max(0L, totalOnMs));
+        call("/rest/v1/profiles?on_conflict=id", "POST", profile, true, true);
+    }
+
+    JSONArray myGroups() throws Exception {
+        String id = encode(userId());
+        return array(call("/rest/v1/group_members?select=group_id,groups(id,name,visibility,invite_code,created_by)&user_id=eq." + id
+                + "&order=joined_at.desc", "GET", null, true, false));
+    }
+
+    JSONArray publicGroups() throws Exception {
+        return array(call("/rest/v1/groups?select=id,name,visibility,created_by&visibility=eq.public&order=created_at.desc&limit=30",
+                "GET", null, true, false));
+    }
+
+    String createGroup(String name, boolean isPublic) throws Exception {
+        JSONObject group = new JSONObject();
+        group.put("name", name.trim()); group.put("visibility", isPublic ? "public" : "private");
+        group.put("created_by", userId());
+        JSONArray created = array(call("/rest/v1/groups?select=id,name,visibility,invite_code,created_by", "POST", group, true, false));
+        if (created.length() == 0) throw new IllegalStateException("The group was created without a returned ID.");
+        String id = created.getJSONObject(0).getString("id");
+        JSONObject member = new JSONObject(); member.put("group_id", id); member.put("user_id", userId());
+        call("/rest/v1/group_members", "POST", member, true, true);
+        return id;
+    }
+
+    void joinPublicGroup(String groupId) throws Exception {
+        JSONObject member = new JSONObject(); member.put("group_id", groupId); member.put("user_id", userId());
+        call("/rest/v1/group_members", "POST", member, true, true);
+    }
+
+    void joinPrivateGroup(String inviteCode) throws Exception {
+        JSONObject body = new JSONObject(); body.put("p_invite_code", inviteCode.trim());
+        call("/rest/v1/rpc/join_private_group", "POST", body, true, true);
+    }
+
+    JSONArray leaderboard(String groupId) throws Exception {
+        String path = "/rest/v1/group_members?select=user_id,profiles!inner(display_name,total_on_ms)"
+                + "&group_id=eq." + encode(groupId) + "&order=profiles.total_on_ms.desc&limit=50";
+        return array(call(path, "GET", null, true, false));
+    }
+
+    String inviteCode(String groupId) throws Exception {
+        String path = "/rest/v1/groups?select=invite_code&id=eq." + encode(groupId) + "&limit=1";
+        JSONArray result = array(call(path, "GET", null, true, false));
+        return result.length() == 0 ? "" : result.getJSONObject(0).optString("invite_code", "");
+    }
+
+    private JSONObject call(String path, String method, JSONObject body, boolean authenticated, boolean minimal) throws Exception {
+        if (!isConfigured()) throw new IllegalStateException("Supabase is not configured in this build.");
+        if (authenticated) refreshIfNeeded();
+        HttpURLConnection connection = (HttpURLConnection) new URL(baseUrl + path).openConnection();
+        connection.setRequestMethod(method);
+        connection.setConnectTimeout(12_000); connection.setReadTimeout(18_000);
+        connection.setRequestProperty("apikey", anonKey);
+        connection.setRequestProperty("Accept", "application/json");
+        connection.setRequestProperty("Content-Type", "application/json");
+        String access = authenticated ? session.getString("access_token", "") : anonKey;
+        connection.setRequestProperty("Authorization", "Bearer " + (access.isEmpty() ? anonKey : access));
+        if (method.equals("POST") && minimal) connection.setRequestProperty("Prefer", "return=minimal,resolution=merge-duplicates");
+        else if (method.equals("POST")) connection.setRequestProperty("Prefer", "return=representation");
+        if (body != null) {
+            connection.setDoOutput(true);
+            try (OutputStream output = connection.getOutputStream()) {
+                output.write(body.toString().getBytes(StandardCharsets.UTF_8));
+            }
+        }
+        int status = connection.getResponseCode();
+        InputStream stream = status >= 200 && status < 300 ? connection.getInputStream() : connection.getErrorStream();
+        String text = stream == null ? "" : readAll(stream);
+        connection.disconnect();
+        if (status < 200 || status >= 300) {
+            if (status == 401 && authenticated && refreshSession()) return call(path, method, body, true, minimal);
+            String detail = text;
+            try { detail = new JSONObject(text).optString("message", new JSONObject(text).optString("msg", text)); }
+            catch (Exception ignored) { }
+            throw new IllegalStateException("Supabase request failed (" + status + "): " + detail);
+        }
+        if (text.trim().isEmpty()) return new JSONObject();
+        try { return new JSONObject(text); } catch (Exception ignored) {
+            JSONObject wrapper = new JSONObject(); wrapper.put("_array", new JSONArray(text)); return wrapper;
+        }
+    }
+
+
+    private void refreshIfNeeded() throws Exception {
+        long savedAt = session.getLong("session_time", 0L);
+        if (System.currentTimeMillis() - savedAt > 45L * 60_000L && !refreshSession()) {
+            throw new IllegalStateException("Your sign-in expired. Please sign in with Google again.");
+        }
+    }
+
+    private boolean refreshSession() throws Exception {
+        String refresh = session.getString("refresh_token", "");
+        if (refresh.isEmpty()) return false;
+        JSONObject body = new JSONObject(); body.put("refresh_token", refresh);
+        JSONObject response = call("/auth/v1/token?grant_type=refresh_token", "POST", body, false, false);
+        if (!response.has("access_token")) return false;
+        session.edit().putString("access_token", response.getString("access_token"))
+                .putString("refresh_token", response.optString("refresh_token", refresh))
+                .putLong("session_time", System.currentTimeMillis()).apply();
+        return true;
+    }
+
+    private JSONArray array(JSONObject value) { return value.optJSONArray("_array") == null ? new JSONArray() : value.optJSONArray("_array"); }
+    private String encode(String value) throws Exception { return URLEncoder.encode(value, "UTF-8"); }
+    private String readAll(InputStream input) throws Exception {
+        try (InputStream in = input; ByteArrayOutputStream bytes = new ByteArrayOutputStream()) {
+            byte[] buffer = new byte[4096]; int count;
+            while ((count = in.read(buffer)) != -1) bytes.write(buffer, 0, count);
+            return bytes.toString("UTF-8");
+        }
+    }
+}

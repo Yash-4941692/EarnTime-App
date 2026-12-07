@@ -24,6 +24,8 @@ import android.widget.TextView;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /** Foreground-app timer and app-blocking overlay. YouTube text is inspected only for home/search UI state. */
 public final class EarnTimeAccessibilityService extends AccessibilityService {
@@ -35,6 +37,9 @@ public final class EarnTimeAccessibilityService extends AccessibilityService {
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private EarnTimeStore store;
+    private SupabaseRepository cloud;
+    private ExecutorService cloudExecutor;
+    private long lastCloudSyncAt;
     private WindowManager windowManager;
     private android.view.View blocker;
     private String overlayKind = OVERLAY_NONE;
@@ -58,8 +63,20 @@ public final class EarnTimeAccessibilityService extends AccessibilityService {
     private final Runnable ticker = new Runnable() {
         @Override public void run() {
             if (store != null) {
-                store.checkpoint(SystemClock.elapsedRealtime());
-                updateBlocker();
+                long now = SystemClock.elapsedRealtime();
+                store.checkpoint(now);
+                if (store.trackingEnabled()) {
+                    updateBlocker();
+                    if (cloud != null && cloud.isConfigured() && cloud.isSignedIn()
+                            && now - lastCloudSyncAt >= 5 * 60_000L && cloudExecutor != null && !cloudExecutor.isShutdown()) {
+                        lastCloudSyncAt = now;
+                        long onTime = store.trackingTimeMs();
+                        cloudExecutor.execute(() -> { try { cloud.refreshProfileTime(onTime); } catch (Exception ignored) { } });
+                    }
+                } else {
+                    removeBlocker();
+                    if (!store.activePackage().isEmpty()) store.pauseActive(now);
+                }
             }
             handler.postDelayed(this, 1000L);
         }
@@ -68,6 +85,8 @@ public final class EarnTimeAccessibilityService extends AccessibilityService {
     @Override public void onServiceConnected() {
         super.onServiceConnected();
         store = new EarnTimeStore(this);
+        cloud = new SupabaseRepository(this);
+        cloudExecutor = Executors.newSingleThreadExecutor();
         store.resetActiveAfterRestart(SystemClock.elapsedRealtime());
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
         IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
@@ -86,6 +105,12 @@ public final class EarnTimeAccessibilityService extends AccessibilityService {
             scheduleHalfModeReset(foreground);
             foreground = "";
             store.clearActive(SystemClock.elapsedRealtime());
+            return;
+        }
+        if (!store.trackingEnabled()) {
+            foreground = packageName;
+            store.clearActive(SystemClock.elapsedRealtime());
+            removeBlocker();
             return;
         }
         if (!packageName.equals(foreground)) {
@@ -107,6 +132,7 @@ public final class EarnTimeAccessibilityService extends AccessibilityService {
 
     @Override public void onDestroy() {
         handler.removeCallbacks(ticker);
+        if (cloudExecutor != null) cloudExecutor.shutdownNow();
         if (screenReceiverRegistered) {
             try { unregisterReceiver(screenReceiver); } catch (Exception ignored) { }
             screenReceiverRegistered = false;

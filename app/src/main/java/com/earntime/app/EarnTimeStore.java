@@ -39,6 +39,9 @@ final class EarnTimeStore {
     private static final String LAST_STUDY_DATE = "last_study_date";
     private static final String TODAY_STUDY_MS = "today_study_ms";
     private static final String TODAY_DATE = "today_date";
+    private static final String TRACKING_ENABLED = "tracking_enabled";
+    private static final String TRACKING_HOURS_MS = "tracking_hours_ms";
+    private static final String LAST_MILESTONE_HOURS = "last_milestone_hours";
     private static final long MAX_CATCHUP_MS = 24L * 60 * 60_000L;
 
     private final SharedPreferences prefs;
@@ -86,6 +89,48 @@ final class EarnTimeStore {
     }
 
     synchronized long balance() { return prefs.getLong(BALANCE, 0L); }
+    synchronized boolean trackingEnabled() { return prefs.getBoolean(TRACKING_ENABLED, true); }
+
+    synchronized void setTrackingEnabled(boolean enabled, long elapsedNow) {
+        if (trackingEnabled() == enabled) return;
+        checkpoint(elapsedNow);
+        SharedPreferences.Editor edit = prefs.edit().putBoolean(TRACKING_ENABLED, enabled)
+                .putLong(LAST_TICK, elapsedNow);
+        if (!enabled) edit.putString(ACTIVE_PACKAGE, "").putString(ACTIVE_MODE, "");
+        edit.apply();
+    }
+
+    synchronized long trackingTimeMs() {
+        checkpoint(SystemClock.elapsedRealtime());
+        return prefs.getLong(TRACKING_HOURS_MS, 0L);
+    }
+
+    /** One-time milestones; returns the next newly earned milestone in hours, or zero. */
+    synchronized int claimNextTrackingMilestone() {
+        long tracked = prefs.getLong(TRACKING_HOURS_MS, 0L);
+        int lastClaimed = prefs.getInt(LAST_MILESTONE_HOURS, 0);
+        int[] milestones = {50, 100, 200, 500, 1000};
+        int[] bonusMinutes = {15, 30, 60, 120, 240};
+        int[] bonusXp = {50, 100, 200, 500, 1000};
+        for (int i = 0; i < milestones.length; i++) {
+            if (milestones[i] > lastClaimed && tracked >= milestones[i] * 60L * 60_000L) {
+                prefs.edit().putInt(LAST_MILESTONE_HOURS, milestones[i])
+                        .putLong(BALANCE, Math.min(24L * 60 * 60_000L,
+                                prefs.getLong(BALANCE, 0L) + bonusMinutes[i] * 60_000L))
+                        .putLong(XP, prefs.getLong(XP, 0L) + bonusXp[i]).apply();
+                return milestones[i];
+            }
+        }
+        return 0;
+    }
+
+    synchronized int nextTrackingMilestoneHours() {
+        int lastClaimed = prefs.getInt(LAST_MILESTONE_HOURS, 0);
+        int[] milestones = {50, 100, 200, 500, 1000};
+        for (int milestone : milestones) if (milestone > lastClaimed) return milestone;
+        return 0;
+    }
+
     synchronized int ratioStudyMinutes() { return prefs.getInt(RATIO_STUDY, DEFAULT_STUDY_MINUTES); }
     synchronized int ratioBreakMinutes() { return prefs.getInt(RATIO_BREAK, DEFAULT_BREAK_MINUTES); }
 
@@ -123,12 +168,16 @@ final class EarnTimeStore {
         String rule = active.isEmpty() ? UNMENTIONED : category(active);
         String mode = prefs.getString(ACTIVE_MODE, "");
         long balance = prefs.getLong(BALANCE, 0L);
-
-        boolean studying = PRODUCTIVE.equals(rule) || (HALF.equals(rule) && MODE_STUDY.equals(mode));
-        boolean spending = UNPRODUCTIVE.equals(rule)
-                || (HALF.equals(rule) && MODE_BREAK.equals(mode));
-
         SharedPreferences.Editor edit = prefs.edit();
+
+        boolean enabled = prefs.getBoolean(TRACKING_ENABLED, true);
+        if (enabled && elapsed > 0L) {
+            edit.putLong(TRACKING_HOURS_MS, prefs.getLong(TRACKING_HOURS_MS, 0L) + elapsed);
+        }
+        boolean studying = enabled && (PRODUCTIVE.equals(rule) || (HALF.equals(rule) && MODE_STUDY.equals(mode)));
+        boolean spending = enabled && (UNPRODUCTIVE.equals(rule)
+                || (HALF.equals(rule) && MODE_BREAK.equals(mode)));
+
         if (studying && elapsed > 0L) {
             int studyMinutes = ratioStudyMinutes();
             int breakMinutes = ratioBreakMinutes();

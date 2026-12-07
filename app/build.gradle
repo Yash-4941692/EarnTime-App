@@ -2,6 +2,14 @@ plugins {
     id 'com.android.application'
 }
 
+def localProps = new Properties()
+def localPropsFile = rootProject.file('local.properties')
+if (localPropsFile.exists()) localPropsFile.withInputStream { localProps.load(it) }
+def supabaseUrl = System.getenv('SUPABASE_URL') ?: localProps.getProperty('SUPABASE_URL', '')
+def supabaseAnonKey = System.getenv('SUPABASE_ANON_KEY') ?: localProps.getProperty('SUPABASE_ANON_KEY', '')
+def googleWebClientId = System.getenv('GOOGLE_WEB_CLIENT_ID') ?: localProps.getProperty('GOOGLE_WEB_CLIENT_ID', '')
+def buildStringField = { String value -> groovy.json.JsonOutput.toJson(value) }
+
 android {
     namespace 'com.earntime.app'
     compileSdk 35
@@ -10,9 +18,14 @@ android {
         applicationId 'com.earntime.app'
         minSdk 26
         targetSdk 35
-        versionCode 3
-        versionName '1.0.2'
+        versionCode 4
+        versionName '1.0.3'
+        buildConfigField 'String', 'SUPABASE_URL', buildStringField(supabaseUrl)
+        buildConfigField 'String', 'SUPABASE_ANON_KEY', buildStringField(supabaseAnonKey)
+        buildConfigField 'String', 'GOOGLE_WEB_CLIENT_ID', buildStringField(googleWebClientId)
     }
+
+    buildFeatures { buildConfig true }
 
     buildTypes {
         release {
@@ -22,4 +35,8 @@ android {
             minifyEnabled false
         }
     }
+}
+
+dependencies {
+    implementation 'com.google.android.gms:play-services-auth:21.3.0'
 }
