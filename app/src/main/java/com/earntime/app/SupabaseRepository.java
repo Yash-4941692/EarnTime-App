@@ -33,7 +33,7 @@ final class SupabaseRepository {
     String userId() { return session.getString("user_id", ""); }
     String displayName() { return session.getString("display_name", ""); }
 
-    JSONObject signInWithGoogleIdToken(String idToken, String name, String email) throws Exception {
+    JSONObject signInWithGoogleIdToken(String idToken, String name, String email, long totalOnMs) throws Exception {
         JSONObject request = new JSONObject();
         request.put("provider", "google");
         request.put("id_token", idToken);
@@ -46,11 +46,9 @@ final class SupabaseRepository {
                 .putString("refresh_token", response.optString("refresh_token", ""))
                 .putString("user_id", id).putString("display_name", preferred)
                 .putLong("session_time", System.currentTimeMillis()).apply();
-        JSONArray existing = array(call("/rest/v1/profiles?select=id&id=eq." + encode(id) + "&limit=1", "GET", null, true, false));
-        if (existing.length() == 0) {
-            JSONObject profile = new JSONObject(); profile.put("id", id); profile.put("display_name", preferred); profile.put("total_on_ms", 0);
-            call("/rest/v1/profiles?on_conflict=id", "POST", profile, true, true);
-        }
+        JSONObject profile = new JSONObject();
+        profile.put("id", id); profile.put("display_name", preferred); profile.put("total_on_ms", Math.max(0L, totalOnMs));
+        call("/rest/v1/profiles?on_conflict=id", "POST", profile, true, true);
         return user;
     }
 
@@ -114,7 +112,7 @@ final class SupabaseRepository {
         if (authenticated) refreshIfNeeded();
         HttpURLConnection connection = (HttpURLConnection) new URL(baseUrl + path).openConnection();
         connection.setRequestMethod(method);
-        connection.setConnectTimeout(12_000); connection.setReadTimeout(18_000);
+        connection.setConnectTimeout(8_000); connection.setReadTimeout(12_000);
         connection.setRequestProperty("apikey", anonKey);
         connection.setRequestProperty("Accept", "application/json");
         connection.setRequestProperty("Content-Type", "application/json");

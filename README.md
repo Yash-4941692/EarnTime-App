@@ -47,4 +47,4 @@ The current sideloadable APK is built from the non-debuggable `release` variant 
 
 ## Downloading the APK
 
-The GitHub Actions workflow `.github/workflows/android-apk.yml` builds the APK on branch pushes and manual runs, and makes it available as an Actions artifact. On the active build branch it also puts the generated APK at `handoff/EarnTime-Android-1.0.3.apk` for a normal file download. A `v*` tag additionally publishes the APK as a GitHub Release; no release is created unless a version tag is pushed.
+The GitHub Actions workflow `.github/workflows/android-apk.yml` builds the APK on branch pushes and manual runs, and makes it available as an Actions artifact. On the active build branch it also puts the generated APK at `handoff/EarnTime-Android-1.0.4.apk` for a normal file download. A `v*` tag additionally publishes the APK as a GitHub Release; no release is created unless a version tag is pushed.

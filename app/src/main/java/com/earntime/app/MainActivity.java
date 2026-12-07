@@ -6,12 +6,15 @@ import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -27,8 +30,7 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.RadioButton;
-import android.widget.RadioGroup;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -108,7 +110,7 @@ public final class MainActivity extends Activity {
         super.onCreate(state);
         store = new EarnTimeStore(this);
         cloud = new SupabaseRepository(this);
-        cloudExecutor = Executors.newSingleThreadExecutor();
+        cloudExecutor = Executors.newFixedThreadPool(3);
         GoogleSignInOptions.Builder signInBuilder = new GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN).requestEmail();
         if (!BuildConfig.GOOGLE_WEB_CLIENT_ID.isEmpty()) signInBuilder.requestIdToken(BuildConfig.GOOGLE_WEB_CLIENT_ID);
         GoogleSignInOptions signInOptions = signInBuilder.build();
@@ -145,8 +147,7 @@ public final class MainActivity extends Activity {
             setGroupLoading(true);
             cloudExecutor.execute(() -> {
                 try {
-                    cloud.signInWithGoogleIdToken(account.getIdToken(), account.getDisplayName(), account.getEmail());
-                    cloud.refreshProfileTime(store.trackingTimeMs());
+                    cloud.signInWithGoogleIdToken(account.getIdToken(), account.getDisplayName(), account.getEmail(), store.trackingTimeMs());
                     runOnUiThread(() -> { groupLoading = false; Toast.makeText(this, "Signed in with Google", Toast.LENGTH_SHORT).show(); refreshGroups(); });
                 } catch (Exception error) { runOnUiThread(() -> { groupLoading = false; showCloudError(error.getMessage()); render(); }); }
             });
@@ -181,7 +182,10 @@ public final class MainActivity extends Activity {
         header.setPadding(dp(22), dp(15), dp(22), dp(12));
         ImageView logo = new ImageView(this);
         logo.setImageResource(R.mipmap.ic_launcher);
-        header.addView(logo, new LinearLayout.LayoutParams(dp(42), dp(42)));
+        logo.setPadding(dp(5), dp(5), dp(5), dp(5));
+        logo.setBackground(surfaceDrawable(surfaceLight, 14));
+        logo.setContentDescription("EarnTime app logo");
+        header.addView(logo, new LinearLayout.LayoutParams(dp(48), dp(48)));
         LinearLayout titleBox = new LinearLayout(this);
         titleBox.setOrientation(LinearLayout.VERTICAL);
         titleBox.setPadding(dp(11), 0, 0, 0);
@@ -508,6 +512,14 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams titleLp = wrap(); titleLp.topMargin = dp(5); page.addView(title, titleLp);
         TextView intro = text("Create a crew, invite friends, and see who has kept EarnTime on the longest.", 14, muted, false);
         LinearLayout.LayoutParams introLp = wrap(); introLp.topMargin = dp(6); introLp.bottomMargin = dp(15); page.addView(intro, introLp);
+        if (groupLoading) {
+            LinearLayout loading = panel(); loading.setOrientation(LinearLayout.HORIZONTAL); loading.setGravity(Gravity.CENTER_VERTICAL);
+            ProgressBar spinner = new ProgressBar(this); spinner.setIndeterminate(true);
+            spinner.setIndeterminateTintList(ColorStateList.valueOf(mint));
+            loading.addView(spinner, new LinearLayout.LayoutParams(dp(24), dp(24)));
+            TextView loadingText = text("  Connecting securely…", 13, white, true); loading.addView(loadingText);
+            LinearLayout.LayoutParams loadingLp = match(); loadingLp.bottomMargin = dp(12); page.addView(loading, loadingLp);
+        }
 
         if (!cloud.isConfigured()) {
             LinearLayout setup = panel();
@@ -625,29 +637,73 @@ public final class MainActivity extends Activity {
     }
 
     private void showCreateGroupDialog() {
-        LinearLayout form = new LinearLayout(this); form.setOrientation(LinearLayout.VERTICAL); form.setPadding(dp(22), dp(8), dp(22), 0);
-        EditText name = new EditText(this); name.setSingleLine(true); name.setHint("Group name"); name.setTextColor(white); name.setHintTextColor(muted); form.addView(name);
-        RadioGroup visibility = new RadioGroup(this); visibility.setOrientation(RadioGroup.HORIZONTAL);
-        RadioButton publicOption = new RadioButton(this); publicOption.setText("Public"); publicOption.setTextColor(white); publicOption.setId(View.generateViewId());
-        RadioButton privateOption = new RadioButton(this); privateOption.setText("Private"); privateOption.setTextColor(white); privateOption.setId(View.generateViewId());
-        visibility.addView(publicOption); visibility.addView(privateOption); publicOption.setChecked(true); form.addView(visibility);
-        new AlertDialog.Builder(this).setTitle("Create a focus group").setView(form)
-                .setPositiveButton("Create", (dialog, which) -> {
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(18), dp(8), dp(18), dp(12));
+        form.setBackground(surfaceDrawable(surface, 20));
+
+        EditText name = new EditText(this);
+        name.setSingleLine(true); name.setHint("Give your group a name");
+        name.setTextColor(white); name.setHintTextColor(muted); name.setTextSize(15);
+        name.setPadding(dp(14), dp(9), dp(14), dp(9));
+        name.setBackground(surfaceDrawable(surfaceLight, 14));
+        form.addView(name, matchHeight(dp(52)));
+
+        TextView visibilityLabel = text("GROUP VISIBILITY", 10, muted, true);
+        LinearLayout.LayoutParams labelLp = wrap(); labelLp.topMargin = dp(17); labelLp.bottomMargin = dp(8);
+        form.addView(visibilityLabel, labelLp);
+        LinearLayout choices = new LinearLayout(this);
+        choices.setOrientation(LinearLayout.HORIZONTAL);
+        TextView publicOption = text("PUBLIC\nAnyone can discover", 12, white, true);
+        TextView privateOption = text("PRIVATE\nInvite code only", 12, white, true);
+        publicOption.setGravity(Gravity.CENTER); privateOption.setGravity(Gravity.CENTER);
+        publicOption.setPadding(dp(6), dp(13), dp(6), dp(13)); privateOption.setPadding(dp(6), dp(13), dp(6), dp(13));
+        choices.addView(publicOption, new LinearLayout.LayoutParams(0, dp(74), 1f));
+        LinearLayout.LayoutParams privateLp = new LinearLayout.LayoutParams(0, dp(74), 1f); privateLp.leftMargin = dp(9);
+        choices.addView(privateOption, privateLp); form.addView(choices);
+        boolean[] isPublic = {true};
+        Runnable updateSelection = () -> {
+            publicOption.setBackground(surfaceDrawable(isPublic[0] ? Color.rgb(35, 75, 74) : surfaceLight, 15));
+            privateOption.setBackground(surfaceDrawable(isPublic[0] ? surfaceLight : Color.rgb(74, 61, 38), 15));
+            publicOption.setTextColor(isPublic[0] ? mint : white);
+            privateOption.setTextColor(isPublic[0] ? white : gold);
+        };
+        updateSelection.run();
+        publicOption.setOnClickListener(v -> { isPublic[0] = true; updateSelection.run(); });
+        privateOption.setOnClickListener(v -> { isPublic[0] = false; updateSelection.run(); });
+
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Create a focus group").setView(form)
+                .setPositiveButton("Create", (d, which) -> {
                     String groupName = name.getText().toString().trim();
                     if (groupName.length() < 2) { showCloudError("Use at least two characters for the group name."); return; }
-                    boolean isPublic = publicOption.isChecked();
-                    performCloud("Creating group…", () -> cloud.createGroup(groupName, isPublic));
-                }).setNegativeButton("Cancel", null).show();
+                    boolean publicGroup = isPublic[0];
+                    performCloud("Creating group…", () -> cloud.createGroup(groupName, publicGroup));
+                }).setNegativeButton("Cancel", null).create();
+        dialog.setOnShowListener(d -> {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(Color.rgb(25, 112, 91));
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setTextColor(Color.rgb(75, 91, 112));
+        });
+        dialog.show();
     }
 
     private void showJoinGroupDialog() {
-        EditText code = new EditText(this); code.setSingleLine(true); code.setHint("Invite code"); code.setTextColor(white); code.setHintTextColor(muted);
-        new AlertDialog.Builder(this).setTitle("Join with an invite code").setView(code)
-                .setPositiveButton("Join", (dialog, which) -> {
+        LinearLayout form = new LinearLayout(this); form.setPadding(dp(18), dp(9), dp(18), dp(12));
+        form.setBackground(surfaceDrawable(surface, 18));
+        EditText code = new EditText(this); code.setSingleLine(true); code.setHint("Invite code");
+        code.setTextColor(white); code.setHintTextColor(muted); code.setTextSize(15);
+        code.setPadding(dp(14), dp(9), dp(14), dp(9)); code.setBackground(surfaceDrawable(surfaceLight, 14));
+        form.addView(code, matchHeight(dp(52)));
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Join with an invite code").setView(form)
+                .setPositiveButton("Join", (d, which) -> {
                     String invite = code.getText().toString().trim();
                     if (invite.isEmpty()) { showCloudError("Enter your friend's invite code."); return; }
                     performCloud("Joining group…", () -> cloud.joinPrivateGroup(invite));
-                }).setNegativeButton("Cancel", null).show();
+                }).setNegativeButton("Cancel", null).create();
+        dialog.setOnShowListener(d -> {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(Color.rgb(25, 112, 91));
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setTextColor(Color.rgb(75, 91, 112));
+        });
+        dialog.show();
     }
 
     private interface CloudAction { void run() throws Exception; }
@@ -676,8 +732,10 @@ public final class MainActivity extends Activity {
         groupLoading = true;
         cloudExecutor.execute(() -> {
             try {
-                JSONArray memberships = cloud.myGroups();
-                JSONArray publicList = cloud.publicGroups();
+                java.util.concurrent.Future<JSONArray> mine = cloudExecutor.submit(() -> cloud.myGroups());
+                java.util.concurrent.Future<JSONArray> discover = cloudExecutor.submit(() -> cloud.publicGroups());
+                JSONArray memberships = mine.get();
+                JSONArray publicList = discover.get();
                 runOnUiThread(() -> {
                     joinedGroups = memberships; discoverGroups = publicList; groupLoading = false;
                     if (TAB_GROUPS.equals(currentTab)) render();
@@ -907,7 +965,6 @@ public final class MainActivity extends Activity {
         bar.setBackground(surfaceDrawable(Color.rgb(18, 26, 41), 24));
         String[] tabs = {TAB_HOME, TAB_APPS, TAB_INSIGHTS, TAB_GROUPS, TAB_SETTINGS};
         String[] labels = {"Home", "Apps", "Insights", "Groups", "Settings"};
-        String[] icons = {"⌂", "▦", "◷", "♧", "⚙"};
         for (int i = 0; i < tabs.length; i++) {
             final String tab = tabs[i];
             boolean selected = tab.equals(currentTab);
@@ -915,12 +972,18 @@ public final class MainActivity extends Activity {
             item.setOrientation(LinearLayout.VERTICAL); item.setGravity(Gravity.CENTER);
             item.setPadding(dp(4), dp(7), dp(4), dp(6));
             if (selected) item.setBackground(surfaceDrawable(Color.rgb(37, 55, 74), 18));
-            TextView icon = text(icons[i], 18, selected ? mint : muted, true); icon.setGravity(Gravity.CENTER);
-            item.addView(icon);
-            TextView label = text(labels[i], 9, selected ? white : muted, selected);
+            BottomTabIcon icon = new BottomTabIcon(this, tabs[i], selected ? mint : muted);
+            item.addView(icon, new LinearLayout.LayoutParams(dp(22), dp(22)));
+            TextView label = text(labels[i], 10, selected ? white : muted, selected);
             label.setGravity(Gravity.CENTER); label.setPadding(0, dp(2), 0, 0); item.addView(label);
-            item.setOnClickListener(v -> goTo(tab));
-            bar.addView(item, new LinearLayout.LayoutParams(0, dp(53), 1f));
+            item.setContentDescription(labels[i]);
+            item.setClickable(true); item.setFocusable(true);
+            item.setOnClickListener(v -> {
+                item.animate().scaleX(0.96f).scaleY(0.96f).setDuration(70L)
+                        .withEndAction(() -> item.animate().scaleX(1f).scaleY(1f).setDuration(90L).start()).start();
+                goTo(tab);
+            });
+            bar.addView(item, new LinearLayout.LayoutParams(0, dp(55), 1f));
         }
         outer.addView(bar, new LinearLayout.LayoutParams(-1, -2));
         return outer;
@@ -1004,8 +1067,8 @@ public final class MainActivity extends Activity {
     private String getVersionName() {
         try {
             String version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-            return version == null ? "1.0.3" : version;
-        } catch (PackageManager.NameNotFoundException ignored) { return "1.0.3"; }
+            return version == null ? "1.0.4" : version;
+        } catch (PackageManager.NameNotFoundException ignored) { return "1.0.4"; }
     }
 
     private Button smallStepButton(String label) {
@@ -1017,7 +1080,9 @@ public final class MainActivity extends Activity {
         Button button = new Button(this);
         button.setText(label); button.setAllCaps(false); button.setTextColor(white); button.setTextSize(12);
         button.setPadding(dp(14), dp(6), dp(14), dp(6)); button.setMinHeight(dp(42));
-        button.setBackground(surfaceDrawable(color, 16)); return button;
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(Color.argb(55, 255, 255, 255)),
+                surfaceDrawable(color, 16), null));
+        return button;
     }
 
     private LinearLayout panel() {
@@ -1049,6 +1114,52 @@ public final class MainActivity extends Activity {
     private LinearLayout.LayoutParams wrap() { return new LinearLayout.LayoutParams(-2, -2); }
     private LinearLayout.LayoutParams matchHeight(int height) { return new LinearLayout.LayoutParams(-1, height); }
     private int dp(int value) { return (int) (value * getResources().getDisplayMetrics().density + 0.5f); }
+
+    /** Crisp vector-drawn bottom-bar icons avoid missing-glyph boxes on devices with limited symbol fonts. */
+    private final class BottomTabIcon extends View {
+        private final String type;
+        private final Paint iconPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private int tint;
+        BottomTabIcon(android.content.Context context, String type, int tint) {
+            super(context); this.type = type; this.tint = tint;
+            iconPaint.setStyle(Paint.Style.STROKE); iconPaint.setStrokeCap(Paint.Cap.ROUND);
+            iconPaint.setStrokeJoin(Paint.Join.ROUND); iconPaint.setStrokeWidth(2f);
+        }
+        @Override protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float scale = Math.min(getWidth(), getHeight()) / 24f;
+            canvas.save(); canvas.translate((getWidth() - 24f * scale) / 2f, (getHeight() - 24f * scale) / 2f);
+            canvas.scale(scale, scale); iconPaint.setColor(tint);
+            Path path = new Path();
+            if (TAB_HOME.equals(type)) {
+                path.moveTo(3, 11); path.lineTo(12, 3.5f); path.lineTo(21, 11);
+                path.moveTo(5.5f, 10); path.lineTo(5.5f, 20.5f); path.lineTo(18.5f, 20.5f); path.lineTo(18.5f, 10);
+                path.moveTo(10, 20.5f); path.lineTo(10, 14.5f); path.lineTo(14, 14.5f); path.lineTo(14, 20.5f);
+                canvas.drawPath(path, iconPaint);
+            } else if (TAB_APPS.equals(type)) {
+                canvas.drawRoundRect(3, 3, 10, 10, 1.5f, 1.5f, iconPaint);
+                canvas.drawRoundRect(14, 3, 21, 10, 1.5f, 1.5f, iconPaint);
+                canvas.drawRoundRect(3, 14, 10, 21, 1.5f, 1.5f, iconPaint);
+                canvas.drawRoundRect(14, 14, 21, 21, 1.5f, 1.5f, iconPaint);
+            } else if (TAB_INSIGHTS.equals(type)) {
+                canvas.drawCircle(12, 12, 9, iconPaint);
+                path.moveTo(12, 6); path.lineTo(12, 12); path.lineTo(16.5f, 14.5f); canvas.drawPath(path, iconPaint);
+            } else if (TAB_GROUPS.equals(type)) {
+                canvas.drawCircle(9, 8, 3.2f, iconPaint); canvas.drawCircle(17, 9, 2.6f, iconPaint);
+                canvas.drawArc(2.5f, 12, 15.5f, 22, 190, 160, false, iconPaint);
+                canvas.drawArc(12, 13, 22, 21.5f, 195, 145, false, iconPaint);
+            } else {
+                canvas.drawCircle(12, 12, 3.1f, iconPaint);
+                canvas.drawCircle(12, 12, 8.1f, iconPaint);
+                for (int i = 0; i < 8; i++) {
+                    canvas.save(); canvas.rotate(i * 45f, 12, 12);
+                    canvas.drawLine(12, 1.5f, 12, 4, iconPaint); canvas.drawLine(12, 20, 12, 22.5f, iconPaint);
+                    canvas.restore();
+                }
+            }
+            canvas.restore();
+        }
+    }
 
     private final class ProgressRing extends View {
         private final Paint track = new Paint(Paint.ANTI_ALIAS_FLAG);
