@@ -105,6 +105,8 @@ public final class MainActivity extends Activity {
     }
 
     private void render() {
+        balanceValue = null; todayValue = null; streakValue = null; xpValue = null;
+        categoryBalanceValue = null; balanceRing = null; dailyProgress = null; dailyProgressText = null;
         getWindow().setStatusBarColor(bg);
         getWindow().setNavigationBarColor(bg);
         getWindow().getDecorView().setSystemUiVisibility(0);
@@ -185,14 +187,17 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams sectionLp = wrap(); sectionLp.bottomMargin = dp(9); page.addView(section, sectionLp);
         LinearLayout statRow = new LinearLayout(this);
         statRow.setOrientation(LinearLayout.HORIZONTAL);
-        statRow.addView(statCard("STUDY", EarnTimeStore.formatDuration(store.todayStudyMs()), "◷", blue),
+        todayValue = statValue(EarnTimeStore.formatDuration(store.todayStudyMs()));
+        streakValue = statValue(store.streak() + " days");
+        xpValue = statValue("Lv " + (1 + store.xp() / 60));
+        statRow.addView(statCard("STUDY", todayValue, "◷", blue),
                 new LinearLayout.LayoutParams(0, dp(98), 1f));
         LinearLayout.LayoutParams gapLp = new LinearLayout.LayoutParams(dp(9), 1);
         statRow.addView(new View(this), gapLp);
-        statRow.addView(statCard("STREAK", store.streak() + " days", "✦", gold),
+        statRow.addView(statCard("STREAK", streakValue, "✦", gold),
                 new LinearLayout.LayoutParams(0, dp(98), 1f));
         statRow.addView(new View(this), gapLp);
-        statRow.addView(statCard("LEVEL", "Lv " + (1 + store.xp() / 60), "⬆", mint),
+        statRow.addView(statCard("LEVEL", xpValue, "⬆", mint),
                 new LinearLayout.LayoutParams(0, dp(98), 1f));
         LinearLayout.LayoutParams statsLp = match(); statsLp.bottomMargin = dp(16); page.addView(statRow, statsLp);
 
@@ -380,6 +385,7 @@ public final class MainActivity extends Activity {
         ProgressLine levelProgress = new ProgressLine(this, mint);
         LinearLayout.LayoutParams levelLp = matchHeight(dp(8)); levelLp.topMargin = dp(12); level.addView(levelProgress, levelLp);
         levelProgress.setFraction(xpWithinLevel / 60f);
+        xpValue = nextLevel;
         page.addView(level);
 
         LinearLayout note = panel();
@@ -524,7 +530,11 @@ public final class MainActivity extends Activity {
         if (categoryBalanceValue != null) categoryBalanceValue.setText("WALLET  ·  " + balance);
         if (todayValue != null) todayValue.setText(EarnTimeStore.formatDuration(store.todayStudyMs()));
         if (streakValue != null) streakValue.setText(store.streak() + " days");
-        if (xpValue != null) xpValue.setText("Lv " + (1 + store.xp() / 60));
+        if (xpValue != null) {
+            int xpWithinLevel = (int) (store.xp() % 60);
+            if (TAB_INSIGHTS.equals(currentTab)) xpValue.setText((60 - xpWithinLevel) + " XP to Level " + (2 + store.xp() / 60));
+            else xpValue.setText("Lv " + (1 + store.xp() / 60));
+        }
         if (dailyProgress != null) dailyProgress.setFraction(Math.min(1f, store.todayStudyMs() / (60f * 60_000f)));
         if (dailyProgressText != null) dailyProgressText.setText(goalText());
     }
