@@ -33,7 +33,7 @@ final class SupabaseRepository {
     String userId() { return session.getString("user_id", ""); }
     String displayName() { return session.getString("display_name", ""); }
 
-    JSONObject signInWithGoogleIdToken(String idToken, String name, String email, long totalOnMs) throws Exception {
+    JSONObject signInWithGoogleIdToken(String idToken, String name, String email) throws Exception {
         JSONObject request = new JSONObject();
         request.put("provider", "google");
         request.put("id_token", idToken);
@@ -46,10 +46,15 @@ final class SupabaseRepository {
                 .putString("refresh_token", response.optString("refresh_token", ""))
                 .putString("user_id", id).putString("display_name", preferred)
                 .putLong("session_time", System.currentTimeMillis()).apply();
-        JSONObject profile = new JSONObject();
-        profile.put("id", id); profile.put("display_name", preferred); profile.put("total_on_ms", Math.max(0L, totalOnMs));
-        call("/rest/v1/profiles?on_conflict=id", "POST", profile, true, true);
+        // Treat the Supabase Auth response as sign-in success. Profile and group sync happen
+        // separately so a slow PostgREST write cannot turn a completed login into a timeout.
         return user;
+    }
+
+    void syncProfile(long totalOnMs) throws Exception {
+        JSONObject profile = new JSONObject(); profile.put("id", userId());
+        profile.put("display_name", displayName()); profile.put("total_on_ms", Math.max(0L, totalOnMs));
+        call("/rest/v1/profiles?on_conflict=id", "POST", profile, true, true);
     }
 
     void signOut() {
@@ -112,7 +117,8 @@ final class SupabaseRepository {
         if (authenticated) refreshIfNeeded();
         HttpURLConnection connection = (HttpURLConnection) new URL(baseUrl + path).openConnection();
         connection.setRequestMethod(method);
-        connection.setConnectTimeout(8_000); connection.setReadTimeout(12_000);
+        // Keep each network operation short; sign-in and group loading also have UI-level deadlines.
+        connection.setConnectTimeout(3_000); connection.setReadTimeout(4_000);
         connection.setRequestProperty("apikey", anonKey);
         connection.setRequestProperty("Accept", "application/json");
         connection.setRequestProperty("Content-Type", "application/json");

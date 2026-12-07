@@ -54,6 +54,11 @@ import java.io.File;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /** Native EarnTime dashboard with Home, Apps, Insights, Groups, and Settings pages. */
 public final class MainActivity extends Activity {
@@ -115,7 +120,7 @@ public final class MainActivity extends Activity {
         super.onCreate(state);
         store = new EarnTimeStore(this);
         cloud = new SupabaseRepository(this);
-        cloudExecutor = Executors.newFixedThreadPool(3);
+        cloudExecutor = Executors.newFixedThreadPool(4);
         GoogleSignInOptions.Builder signInBuilder = new GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN).requestEmail();
         if (!BuildConfig.GOOGLE_WEB_CLIENT_ID.isEmpty()) signInBuilder.requestIdToken(BuildConfig.GOOGLE_WEB_CLIENT_ID);
         GoogleSignInOptions signInOptions = signInBuilder.build();
@@ -151,12 +156,37 @@ public final class MainActivity extends Activity {
                 return;
             }
             setGroupLoading(true);
-            cloudExecutor.execute(() -> {
+            AtomicBoolean completed = new AtomicBoolean(false);
+            AtomicReference<Future<?>> pendingSignIn = new AtomicReference<>();
+            Runnable signInDeadline = () -> {
+                if (!completed.compareAndSet(false, true)) return;
+                Future<?> pending = pendingSignIn.get();
+                if (pending != null) pending.cancel(true);
+                groupLoading = false;
+                render();
+                showCloudError("Supabase sign-in timed out after 10 seconds. Check your connection and try again.");
+            };
+            uiHandler.postDelayed(signInDeadline, 10_000L);
+            Future<?> signInRequest = cloudExecutor.submit(() -> {
                 try {
-                    cloud.signInWithGoogleIdToken(account.getIdToken(), account.getDisplayName(), account.getEmail(), store.trackingTimeMs());
-                    runOnUiThread(() -> { groupLoading = false; Toast.makeText(this, "Signed in with Google", Toast.LENGTH_SHORT).show(); refreshGroups(); });
-                } catch (Exception error) { runOnUiThread(() -> { groupLoading = false; showCloudError(error.getMessage()); render(); }); }
+                    cloud.signInWithGoogleIdToken(account.getIdToken(), account.getDisplayName(), account.getEmail());
+                    if (!completed.compareAndSet(false, true)) return;
+                    uiHandler.removeCallbacks(signInDeadline);
+                    runOnUiThread(() -> {
+                        groupLoading = false;
+                        render();
+                        Toast.makeText(this, "Signed in with Google", Toast.LENGTH_SHORT).show();
+                        // Profile sync is best-effort and cannot hold up or invalidate successful auth.
+                        cloudExecutor.execute(() -> { try { cloud.syncProfile(store.trackingTimeMs()); } catch (Exception ignored) { } });
+                        refreshGroups();
+                    });
+                } catch (Exception error) {
+                    if (!completed.compareAndSet(false, true)) return;
+                    uiHandler.removeCallbacks(signInDeadline);
+                    runOnUiThread(() -> { groupLoading = false; showCloudError(error.getMessage()); render(); });
+                }
             });
+            pendingSignIn.set(signInRequest);
         } catch (ApiException error) {
             showCloudError("Google sign-in did not complete (" + error.getStatusCode() + ").");
         }
@@ -737,19 +767,36 @@ public final class MainActivity extends Activity {
         if (cloud == null || !cloud.isConfigured() || !cloud.isSignedIn() || cloudExecutor == null || cloudExecutor.isShutdown()) return;
         groupLoading = true;
         cloudExecutor.execute(() -> {
+            Future<JSONArray> mine = null;
+            Future<JSONArray> discover = null;
             try {
-                java.util.concurrent.Future<JSONArray> mine = cloudExecutor.submit(() -> cloud.myGroups());
-                java.util.concurrent.Future<JSONArray> discover = cloudExecutor.submit(() -> cloud.publicGroups());
-                JSONArray memberships = mine.get();
-                JSONArray publicList = discover.get();
+                long deadline = SystemClock.elapsedRealtime() + 8_000L;
+                mine = cloudExecutor.submit(() -> cloud.myGroups());
+                discover = cloudExecutor.submit(() -> cloud.publicGroups());
+                JSONArray memberships = mine.get(remainingMillis(deadline), TimeUnit.MILLISECONDS);
+                JSONArray publicList = discover.get(remainingMillis(deadline), TimeUnit.MILLISECONDS);
                 runOnUiThread(() -> {
                     joinedGroups = memberships; discoverGroups = publicList; groupLoading = false;
                     if (TAB_GROUPS.equals(currentTab)) render();
                 });
             } catch (Exception error) {
-                runOnUiThread(() -> { groupLoading = false; if (TAB_GROUPS.equals(currentTab)) { render(); showCloudError(error.getMessage()); } });
+                if (mine != null) mine.cancel(true);
+                if (discover != null) discover.cancel(true);
+                runOnUiThread(() -> {
+                    groupLoading = false;
+                    if (TAB_GROUPS.equals(currentTab)) {
+                        render();
+                        showCloudError(error instanceof TimeoutException
+                                ? "Signed in successfully. Group loading took over 8 seconds; tap Groups to retry."
+                                : "Signed in successfully, but groups could not load. Check your connection and retry.");
+                    }
+                });
             }
         });
+    }
+
+    private long remainingMillis(long deadlineElapsedRealtime) {
+        return Math.max(1L, deadlineElapsedRealtime - SystemClock.elapsedRealtime());
     }
 
     private void loadLeaderboard(String groupId, String groupName) {
@@ -1170,8 +1217,8 @@ public final class MainActivity extends Activity {
     private String getVersionName() {
         try {
             String version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-            return version == null ? "1.0.5" : version;
-        } catch (PackageManager.NameNotFoundException ignored) { return "1.0.5"; }
+            return version == null ? "1.0.6" : version;
+        } catch (PackageManager.NameNotFoundException ignored) { return "1.0.6"; }
     }
 
     private Button smallStepButton(String label) {
