@@ -237,16 +237,20 @@ public final class MainActivity extends Activity {
                 (store.todayStudyMs() >= 60 * 60_000L ? "· goal reached" : "· daily target");
     }
 
-    private LinearLayout statCard(String label, String value, String icon, int tint) {
+    private LinearLayout statCard(String label, TextView valueView, String icon, int tint) {
         LinearLayout card = panel();
         card.setPadding(dp(11), dp(12), dp(8), dp(10));
         LinearLayout top = new LinearLayout(this); top.setGravity(Gravity.CENTER_VERTICAL);
         top.addView(text(icon, 16, tint, true));
         TextView labelView = text(label, 9, muted, true); labelView.setPadding(dp(5), 0, 0, 0);
         top.addView(labelView); card.addView(top);
-        TextView valueView = text(value, 14, white, true);
+        valueView.setTextSize(14); valueView.setTextColor(white); valueView.setTypeface(null, Typeface.BOLD);
         LinearLayout.LayoutParams valueLp = wrap(); valueLp.topMargin = dp(7); card.addView(valueView, valueLp);
         return card;
+    }
+
+    private TextView statValue(String value) {
+        TextView view = text(value, 13, white, true); view.setGravity(Gravity.CENTER_VERTICAL); return view;
     }
 
     private void renderApps(LinearLayout page) {
