@@ -25,8 +25,18 @@ final class SupabaseRepository {
         session = context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
 
+    boolean isBackendConfigured() {
+        return baseUrl.startsWith("https://") && !anonKey.trim().isEmpty();
+    }
+
+    String backendConfigurationIssue() {
+        if (!baseUrl.startsWith("https://")) return "The Supabase Project URL is missing or invalid in this build.";
+        if (anonKey.trim().isEmpty()) return "The Supabase anon/publishable key is missing in this build.";
+        return "";
+    }
+
     boolean isConfigured() {
-        return baseUrl.startsWith("https://") && !anonKey.isEmpty() && !BuildConfig.GOOGLE_WEB_CLIENT_ID.isEmpty();
+        return isBackendConfigured() && !BuildConfig.GOOGLE_WEB_CLIENT_ID.isEmpty();
     }
 
     boolean isSignedIn() { return !session.getString("access_token", "").isEmpty(); }
@@ -129,12 +139,12 @@ final class SupabaseRepository {
     }
 
     private JSONObject call(String path, String method, JSONObject body, boolean authenticated, boolean minimal) throws Exception {
-        if (!isConfigured()) throw new IllegalStateException("Supabase is not configured in this build.");
+        if (!isBackendConfigured()) throw new IllegalStateException(backendConfigurationIssue());
         if (authenticated) refreshIfNeeded();
         HttpURLConnection connection = (HttpURLConnection) new URL(baseUrl + path).openConnection();
         connection.setRequestMethod(method);
-        // Keep each network operation short; sign-in and group loading also have UI-level deadlines.
-        connection.setConnectTimeout(3_000); connection.setReadTimeout(4_000);
+        // Sync runs off the UI thread; tolerate slower mobile networks and cold database starts.
+        connection.setConnectTimeout(10_000); connection.setReadTimeout(15_000);
         connection.setRequestProperty("apikey", anonKey);
         connection.setRequestProperty("Accept", "application/json");
         connection.setRequestProperty("Content-Type", "application/json");

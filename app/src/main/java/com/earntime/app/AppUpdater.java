@@ -34,7 +34,8 @@ final class AppUpdater {
     static UpdateInfo check(Context context) throws Exception {
         HttpURLConnection connection = (HttpURLConnection) new URL(BuildConfig.UPDATE_MANIFEST_URL).openConnection();
         connection.setConnectTimeout(CONNECT_TIMEOUT_MS); connection.setReadTimeout(READ_TIMEOUT_MS);
-        connection.setInstanceFollowRedirects(true); connection.setRequestProperty("Accept", "application/json");
+        connection.setInstanceFollowRedirects(true); connection.setUseCaches(false);
+        connection.setRequestProperty("Accept", "application/json");
         connection.setRequestProperty("Cache-Control", "no-cache");
         int status = connection.getResponseCode();
         if (status != HttpURLConnection.HTTP_OK) throw new IllegalStateException("Update check returned HTTP " + status);

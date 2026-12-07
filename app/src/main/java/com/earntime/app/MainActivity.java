@@ -92,6 +92,7 @@ public final class MainActivity extends Activity {
     private boolean updateCheckInFlight;
     private boolean accountSyncInFlight;
     private boolean accountSyncRetryRequested;
+    private boolean autoUpdateCheckStarted;
     private String accountSyncStatus = "Sign in to back up this device's data.";
     private long lastCloudSyncAt;
     private String currentTab = TAB_HOME;
@@ -142,7 +143,10 @@ public final class MainActivity extends Activity {
         super.onResume();
         if (store != null) render();
         if (cloud != null && cloud.isSignedIn()) syncAccountState(false);
-        if (!resumePendingUpdateInstall()) checkForAppUpdate(false);
+        if (!resumePendingUpdateInstall() && !autoUpdateCheckStarted) {
+            autoUpdateCheckStarted = true;
+            checkForAppUpdate(false);
+        }
         uiHandler.removeCallbacks(uiTicker);
         uiHandler.post(uiTicker);
     }
@@ -629,7 +633,8 @@ public final class MainActivity extends Activity {
         TextView onTime = text("Total EarnTime on  ·  " + EarnTimeStore.formatDuration(store.trackingTimeMs()), 12, mint, true);
         LinearLayout.LayoutParams onLp = wrap(); onLp.topMargin = dp(7); account.addView(onTime, onLp);
         TextView backupStatus = text(accountSyncStatus, 11,
-                accountSyncStatus.startsWith("Backup pending") || accountSyncStatus.startsWith("This device") ? gold : muted, false);
+                accountSyncStatus.startsWith("Backup pending") || accountSyncStatus.startsWith("Sync unavailable")
+                        || accountSyncStatus.startsWith("This device") ? gold : muted, false);
         LinearLayout.LayoutParams backupLp = wrap(); backupLp.topMargin = dp(7); account.addView(backupStatus, backupLp);
         Button syncNow = pillButton(accountSyncInFlight ? "Syncing account…" : "Sync now", surfaceLight);
         syncNow.setEnabled(!accountSyncInFlight);
@@ -973,8 +978,14 @@ public final class MainActivity extends Activity {
     private interface CloudAction { void run() throws Exception; }
 
     private void syncAccountState(boolean force) {
-        if (cloud == null || store == null || !cloud.isConfigured() || !cloud.isSignedIn()
-                || cloudExecutor == null || cloudExecutor.isShutdown()) return;
+        if (cloud == null || store == null || cloudExecutor == null || cloudExecutor.isShutdown()) return;
+        if (!cloud.isBackendConfigured()) {
+            accountSyncStatus = "Sync unavailable — " + cloud.backendConfigurationIssue();
+            if (TAB_GROUPS.equals(currentTab)) render();
+            if (force) showCloudError(accountSyncStatus);
+            return;
+        }
+        if (!cloud.isSignedIn()) return;
         if (accountSyncInFlight) {
             if (force) accountSyncRetryRequested = true;
             return;
@@ -1010,17 +1021,26 @@ public final class MainActivity extends Activity {
                     if (retry) uiHandler.postDelayed(() -> syncAccountState(true), 250L);
                 });
             } catch (Exception error) {
+                String reason = conciseError(error);
                 runOnUiThread(() -> {
                     accountSyncInFlight = false;
                     boolean retry = accountSyncRetryRequested;
                     accountSyncRetryRequested = false;
-                    accountSyncStatus = "Backup pending — your local data is safe. Tap Sync now to retry.";
+                    accountSyncStatus = "Backup pending — " + reason;
                     if (TAB_GROUPS.equals(currentTab)) render();
-                    if (force) showCloudError("Account backup could not sync. Local data is still saved on this device; check your connection and confirm you ran the updated Supabase schema, then retry.");
+                    if (force) showCloudError("Account backup failed: " + reason
+                            + ". Your local data is safe. Check the network and confirm the latest supabase/schema.sql was run.");
                     if (retry) uiHandler.postDelayed(() -> syncAccountState(true), 500L);
                 });
             }
         });
+    }
+
+    private String conciseError(Exception error) {
+        String message = error == null ? "Unknown sync error." : error.getMessage();
+        if (message == null || message.trim().isEmpty()) message = error.getClass().getSimpleName();
+        message = message.replace('\n', ' ').replace('\r', ' ').trim();
+        return message.length() <= 150 ? message : message.substring(0, 147) + "…";
     }
 
     private void performCloud(String progressMessage, CloudAction action) {
@@ -1253,10 +1273,6 @@ public final class MainActivity extends Activity {
             if (manual) Toast.makeText(this, "An update check is already running.", Toast.LENGTH_SHORT).show();
             return;
         }
-        android.content.SharedPreferences updatePrefs = getSharedPreferences("earntime_update_state", MODE_PRIVATE);
-        long now = System.currentTimeMillis();
-        if (!manual && now - updatePrefs.getLong("last_check_ms", 0L) < 4L * 60 * 60_000L) return;
-        updatePrefs.edit().putLong("last_check_ms", now).apply();
         updateCheckInFlight = true;
         if (manual) Toast.makeText(this, "Checking for updates…", Toast.LENGTH_SHORT).show();
         cloudExecutor.execute(() -> {
@@ -1487,8 +1503,8 @@ public final class MainActivity extends Activity {
     private String getVersionName() {
         try {
             String version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-            return version == null ? "1.0.7" : version;
-        } catch (PackageManager.NameNotFoundException ignored) { return "1.0.7"; }
+            return version == null ? "1.0.8" : version;
+        } catch (PackageManager.NameNotFoundException ignored) { return "1.0.8"; }
     }
 
     private Button smallStepButton(String label) {
