@@ -51,21 +51,33 @@ final class SupabaseRepository {
         return user;
     }
 
+    /** Atomically stores a full account snapshot without allowing an older device to replace a newer one. */
+    JSONObject syncAccountState(JSONObject state) throws Exception {
+        if (state == null) throw new IllegalArgumentException("Account state is empty.");
+        JSONObject request = new JSONObject();
+        request.put("p_state", state);
+        request.put("p_state_updated_at_ms", Math.max(0L, state.optLong("state_updated_at_ms", 0L)));
+        JSONObject response = call("/rest/v1/rpc/sync_earntime_state", "POST", request, true, false);
+        JSONObject canonical = response.optJSONObject("state");
+        return canonical == null ? response : canonical;
+    }
+
     void syncProfile(long totalOnMs) throws Exception {
-        JSONObject profile = new JSONObject(); profile.put("id", userId());
-        profile.put("display_name", displayName()); profile.put("total_on_ms", Math.max(0L, totalOnMs));
-        call("/rest/v1/profiles?on_conflict=id", "POST", profile, true, true);
+        JSONObject profile = new JSONObject();
+        profile.put("p_display_name", displayName());
+        profile.put("p_total_on_ms", Math.max(0L, totalOnMs));
+        call("/rest/v1/rpc/sync_earntime_profile", "POST", profile, true, false);
+    }
+
+    private void ensureProfile() throws Exception {
+        syncProfile(0L);
     }
 
     void signOut() {
         session.edit().clear().apply();
     }
 
-    void refreshProfileTime(long totalOnMs) throws Exception {
-        JSONObject profile = new JSONObject(); profile.put("id", userId());
-        profile.put("display_name", displayName()); profile.put("total_on_ms", Math.max(0L, totalOnMs));
-        call("/rest/v1/profiles?on_conflict=id", "POST", profile, true, true);
-    }
+    void refreshProfileTime(long totalOnMs) throws Exception { syncProfile(totalOnMs); }
 
     JSONArray myGroups() throws Exception {
         String id = encode(userId());
@@ -78,24 +90,28 @@ final class SupabaseRepository {
                 "GET", null, true, false));
     }
 
-    String createGroup(String name, boolean isPublic) throws Exception {
+    JSONObject createGroup(String name, boolean isPublic) throws Exception {
+        ensureProfile();
         JSONObject group = new JSONObject();
         group.put("name", name.trim()); group.put("visibility", isPublic ? "public" : "private");
         group.put("created_by", userId());
         JSONArray created = array(call("/rest/v1/groups?select=id,name,visibility,invite_code,created_by", "POST", group, true, false));
         if (created.length() == 0) throw new IllegalStateException("The group was created without a returned ID.");
-        String id = created.getJSONObject(0).getString("id");
+        JSONObject result = created.getJSONObject(0);
+        String id = result.getString("id");
         JSONObject member = new JSONObject(); member.put("group_id", id); member.put("user_id", userId());
         call("/rest/v1/group_members", "POST", member, true, true);
-        return id;
+        return result;
     }
 
     void joinPublicGroup(String groupId) throws Exception {
+        ensureProfile();
         JSONObject member = new JSONObject(); member.put("group_id", groupId); member.put("user_id", userId());
         call("/rest/v1/group_members", "POST", member, true, true);
     }
 
     void joinPrivateGroup(String inviteCode) throws Exception {
+        ensureProfile();
         JSONObject body = new JSONObject(); body.put("p_invite_code", inviteCode.trim());
         call("/rest/v1/rpc/join_private_group", "POST", body, true, true);
     }

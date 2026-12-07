@@ -8,6 +8,15 @@ create table if not exists public.profiles (
   updated_at timestamptz not null default now()
 );
 
+-- Full, account-bound app state. The RPC below applies only snapshots with a newer
+-- state_updated_at_ms, so an offline/stale device cannot clobber newer cloud data.
+create table if not exists public.earntime_state (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  state jsonb not null default '{}'::jsonb check (jsonb_typeof(state) = 'object'),
+  state_updated_at_ms bigint not null default 0 check (state_updated_at_ms between 0 and 32503680000000),
+  updated_at timestamptz not null default now()
+);
+
 create table if not exists public.groups (
   id uuid primary key default gen_random_uuid(),
   name text not null check (char_length(name) between 2 and 48),
@@ -28,6 +37,7 @@ create index if not exists group_members_user_id_idx on public.group_members(use
 create index if not exists group_members_group_id_idx on public.group_members(group_id);
 
 alter table public.profiles enable row level security;
+alter table public.earntime_state enable row level security;
 alter table public.groups enable row level security;
 alter table public.group_members enable row level security;
 
@@ -57,6 +67,88 @@ create policy "Users create their own profile"
 drop policy if exists "Users update their own profile" on public.profiles;
 create policy "Users update their own profile"
   on public.profiles for update to authenticated using (id = auth.uid()) with check (id = auth.uid());
+
+-- Keep leaderboard scores monotonic even when multiple devices sync out of order.
+create or replace function public.sync_earntime_profile(p_display_name text, p_total_on_ms bigint)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare result jsonb;
+begin
+  if auth.uid() is null then raise exception 'Sign in required'; end if;
+  insert into public.profiles as current_profile(id, display_name, total_on_ms)
+    values (auth.uid(), coalesce(nullif(trim(p_display_name), ''), 'EarnTime member'), greatest(coalesce(p_total_on_ms, 0), 0))
+  on conflict (id) do update set
+    display_name = excluded.display_name,
+    total_on_ms = greatest(current_profile.total_on_ms, excluded.total_on_ms),
+    updated_at = now();
+  select jsonb_build_object('id', id, 'total_on_ms', total_on_ms)
+    into result from public.profiles where id = auth.uid();
+  return result;
+end;
+$$;
+revoke all on function public.sync_earntime_profile(text, bigint) from public;
+grant execute on function public.sync_earntime_profile(text, bigint) to authenticated;
+
+drop policy if exists "Users read their own account state" on public.earntime_state;
+create policy "Users read their own account state"
+  on public.earntime_state for select to authenticated using (user_id = auth.uid());
+-- Writes go through a SECURITY DEFINER RPC that checks auth.uid(); direct client writes are not granted.
+revoke insert, update, delete on public.earntime_state from anon, authenticated;
+grant select on public.earntime_state to authenticated;
+
+create or replace function public.sync_earntime_state(p_state jsonb, p_state_updated_at_ms bigint)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  candidate jsonb;
+  current_state jsonb;
+  current_updated_at bigint;
+  legacy_total bigint := 0;
+  candidate_time bigint;
+begin
+  if auth.uid() is null then raise exception 'Sign in required'; end if;
+  if p_state is null or jsonb_typeof(p_state) <> 'object' then raise exception 'Invalid EarnTime state'; end if;
+  if p_state_updated_at_ms is null or p_state_updated_at_ms < 0
+      or p_state_updated_at_ms > 32503680000000 then raise exception 'Invalid EarnTime state timestamp'; end if;
+  if octet_length(p_state::text) > 262144 then raise exception 'EarnTime state is too large'; end if;
+
+  candidate := p_state || jsonb_build_object('state_updated_at_ms', p_state_updated_at_ms);
+  insert into public.earntime_state(user_id, state, state_updated_at_ms)
+    values (auth.uid(), candidate, p_state_updated_at_ms)
+    on conflict (user_id) do nothing;
+
+  if found then
+    -- Older app versions stored only leaderboard time in profiles; carry that forward on first backup.
+    select coalesce(total_on_ms, 0) into legacy_total from public.profiles where id = auth.uid();
+    legacy_total := greatest(coalesce(legacy_total, 0), 0);
+    if legacy_total > greatest(coalesce((candidate->>'tracking_hours_ms')::bigint, 0), 0) then
+      candidate := jsonb_set(candidate, '{tracking_hours_ms}', to_jsonb(legacy_total), true);
+      candidate_time := greatest(p_state_updated_at_ms + 1, (extract(epoch from clock_timestamp()) * 1000)::bigint);
+      candidate := jsonb_set(candidate, '{state_updated_at_ms}', to_jsonb(candidate_time), true);
+      update public.earntime_state set state = candidate,
+        state_updated_at_ms = candidate_time, updated_at = now() where user_id = auth.uid();
+    end if;
+    return candidate;
+  end if;
+
+  select state, state_updated_at_ms into current_state, current_updated_at
+    from public.earntime_state where user_id = auth.uid() for update;
+  if p_state_updated_at_ms > current_updated_at then
+    update public.earntime_state set state = candidate,
+      state_updated_at_ms = p_state_updated_at_ms, updated_at = now() where user_id = auth.uid();
+    return candidate;
+  end if;
+  return current_state;
+end;
+$$;
+revoke all on function public.sync_earntime_state(jsonb, bigint) from public;
+grant execute on function public.sync_earntime_state(jsonb, bigint) to authenticated;
 
 create or replace function public.is_earntime_group_member(p_group_id uuid)
 returns boolean
@@ -116,3 +208,5 @@ grant execute on function public.join_private_group(text) to authenticated;
 grant select, insert, update on public.profiles to authenticated;
 grant select, insert on public.groups to authenticated;
 grant select, insert on public.group_members to authenticated;
+
+notify pgrst, 'reload schema';

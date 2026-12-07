@@ -22,6 +22,8 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import org.json.JSONObject;
+
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -65,17 +67,21 @@ public final class EarnTimeAccessibilityService extends AccessibilityService {
             if (store != null) {
                 long now = SystemClock.elapsedRealtime();
                 store.checkpoint(now);
-                if (store.trackingEnabled()) {
+                if (store.trackingActive()) {
                     updateBlocker();
-                    if (cloud != null && cloud.isConfigured() && cloud.isSignedIn()
-                            && now - lastCloudSyncAt >= 5 * 60_000L && cloudExecutor != null && !cloudExecutor.isShutdown()) {
-                        lastCloudSyncAt = now;
-                        long onTime = store.trackingTimeMs();
-                        cloudExecutor.execute(() -> { try { cloud.refreshProfileTime(onTime); } catch (Exception ignored) { } });
-                    }
                 } else {
                     removeBlocker();
                     if (!store.activePackage().isEmpty()) store.pauseActive(now);
+                }
+                if (cloud != null && cloud.isConfigured() && cloud.isSignedIn()
+                        && now - lastCloudSyncAt >= 60_000L && cloudExecutor != null && !cloudExecutor.isShutdown()) {
+                    lastCloudSyncAt = now;
+                    String userId = cloud.userId();
+                    if (store.canSyncWithAccount(userId)) {
+                        cloudExecutor.execute(() -> syncAccountSnapshot(userId));
+                    } else {
+                        cloudExecutor.execute(() -> { try { cloud.refreshProfileTime(0L); } catch (Exception ignored) { } });
+                    }
                 }
             }
             handler.postDelayed(this, 1000L);
@@ -107,7 +113,7 @@ public final class EarnTimeAccessibilityService extends AccessibilityService {
             store.clearActive(SystemClock.elapsedRealtime());
             return;
         }
-        if (!store.trackingEnabled()) {
+        if (!store.trackingActive()) {
             foreground = packageName;
             store.clearActive(SystemClock.elapsedRealtime());
             removeBlocker();
@@ -140,6 +146,18 @@ public final class EarnTimeAccessibilityService extends AccessibilityService {
         if (store != null) store.clearActive(SystemClock.elapsedRealtime());
         removeBlocker();
         super.onDestroy();
+    }
+
+    private void syncAccountSnapshot(String userId) {
+        try {
+            JSONObject local = store.exportAccountState();
+            JSONObject canonical = cloud.syncAccountState(local);
+            store.restoreAccountStateIfNewer(canonical);
+            store.markAccountOwner(userId);
+            cloud.refreshProfileTime(store.trackingTimeMs());
+        } catch (Exception ignored) {
+            // A temporary network/schema error keeps the local copy intact; the next interval retries.
+        }
     }
 
     private boolean isTransientSystemUi(String packageName) {

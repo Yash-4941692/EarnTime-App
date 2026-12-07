@@ -1,10 +1,17 @@
 package com.earntime.app;
 
+import android.accessibilityservice.AccessibilityServiceInfo;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.SystemClock;
+import android.view.accessibility.AccessibilityManager;
+
+import org.json.JSONException;
+import org.json.JSONObject;
 
 import java.text.SimpleDateFormat;
+import java.util.List;
+import java.util.Map;
 import java.util.Date;
 import java.util.Locale;
 
@@ -42,19 +49,37 @@ final class EarnTimeStore {
     private static final String TRACKING_ENABLED = "tracking_enabled";
     private static final String TRACKING_HOURS_MS = "tracking_hours_ms";
     private static final String LAST_MILESTONE_HOURS = "last_milestone_hours";
+    private static final String STATE_UPDATED_AT = "state_updated_at_ms";
+    private static final String ACCOUNT_META = "earntime_account_meta";
+    private static final String ACCOUNT_OWNER = "account_owner_user_id";
     private static final long MAX_CATCHUP_MS = 24L * 60 * 60_000L;
+    private static final long MAX_BALANCE_MS = 24L * 60 * 60_000L;
 
     private final SharedPreferences prefs;
+    private final SharedPreferences accountMeta;
+    private final Context context;
 
     EarnTimeStore(Context context) {
-        prefs = context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        if (!prefs.getBoolean(INITIALIZED, false)) {
+        this.context = context.getApplicationContext();
+        prefs = this.context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        accountMeta = this.context.getSharedPreferences(ACCOUNT_META, Context.MODE_PRIVATE);
+        boolean existedBeforeThisInstall = prefs.getBoolean(INITIALIZED, false);
+        if (!existedBeforeThisInstall) {
             prefs.edit().putBoolean(INITIALIZED, true)
                     .putLong(BALANCE, 5 * 60_000L)
                     .putInt(RATIO_STUDY, DEFAULT_STUDY_MINUTES)
                     .putInt(RATIO_BREAK, DEFAULT_BREAK_MINUTES)
+                    .putBoolean(TRACKING_ENABLED, false)
+                    .putLong(STATE_UPDATED_AT, 0L)
                     .putLong(LAST_TICK, SystemClock.elapsedRealtime())
                     .putString(TODAY_DATE, today()).apply();
+        } else if (!prefs.contains(STATE_UPDATED_AT)) {
+            // Mark legacy data as a seed: any real cloud snapshot with a later timestamp wins on first sync.
+            // Fresh installs start at zero and stay paused until the user grants Accessibility.
+            SharedPreferences.Editor migration = prefs.edit()
+                    .putLong(STATE_UPDATED_AT, 1L);
+            if (!prefs.contains(TRACKING_ENABLED)) migration.putBoolean(TRACKING_ENABLED, true);
+            migration.apply();
         }
         if (!prefs.contains(RATIO_STUDY) || !prefs.contains(RATIO_BREAK)) {
             prefs.edit().putInt(RATIO_STUDY, DEFAULT_STUDY_MINUTES)
@@ -69,17 +94,24 @@ final class EarnTimeStore {
     /** Returns false if the 10-minute unlock cannot be paid. Tightening is always free. */
     synchronized boolean changeCategory(String packageName, String nextCategory) {
         String oldCategory = category(packageName);
-        if (prefs.getBoolean(SETUP_COMPLETE, false)
-                && permissiveness(nextCategory) > permissiveness(oldCategory)) {
-            if (prefs.getLong(BALANCE, 0L) < SETTINGS_UNLOCK_MS) return false;
-            prefs.edit().putLong(BALANCE, prefs.getLong(BALANCE, 0L) - SETTINGS_UNLOCK_MS).apply();
-        }
-        prefs.edit().putString("rule:" + packageName, nextCategory).apply();
+        long balance = prefs.getLong(BALANCE, 0L);
+        boolean loosening = prefs.getBoolean(SETUP_COMPLETE, false)
+                && permissiveness(nextCategory) > permissiveness(oldCategory);
+        if (loosening && balance < SETTINGS_UNLOCK_MS) return false;
+
+        SharedPreferences.Editor edit = prefs.edit().putString("rule:" + packageName, nextCategory);
+        if (loosening) edit.putLong(BALANCE, balance - SETTINGS_UNLOCK_MS);
+        touchState(edit);
+        edit.apply();
         return true;
     }
 
     synchronized boolean setupComplete() { return prefs.getBoolean(SETUP_COMPLETE, false); }
-    synchronized void finishSetup() { prefs.edit().putBoolean(SETUP_COMPLETE, true).apply(); }
+    synchronized void finishSetup() {
+        SharedPreferences.Editor edit = prefs.edit().putBoolean(SETUP_COMPLETE, true);
+        touchState(edit);
+        edit.apply();
+    }
 
     private int permissiveness(String category) {
         if (UNPRODUCTIVE.equals(category)) return 0;
@@ -89,21 +121,129 @@ final class EarnTimeStore {
     }
 
     synchronized long balance() { return prefs.getLong(BALANCE, 0L); }
-    synchronized boolean trackingEnabled() { return prefs.getBoolean(TRACKING_ENABLED, true); }
+    synchronized boolean trackingEnabled() { return prefs.getBoolean(TRACKING_ENABLED, false); }
+    synchronized boolean trackingActive() { return trackingEnabled() && hasMonitoringPermission(context); }
 
-    synchronized void setTrackingEnabled(boolean enabled, long elapsedNow) {
-        if (trackingEnabled() == enabled) return;
+    synchronized boolean setTrackingEnabled(boolean enabled, long elapsedNow) {
+        if (enabled && !hasMonitoringPermission(context)) return false;
+        if (trackingEnabled() == enabled) return true;
         checkpoint(elapsedNow);
         SharedPreferences.Editor edit = prefs.edit().putBoolean(TRACKING_ENABLED, enabled)
                 .putLong(LAST_TICK, elapsedNow);
         if (!enabled) edit.putString(ACTIVE_PACKAGE, "").putString(ACTIVE_MODE, "");
+        touchState(edit);
         edit.apply();
+        return true;
     }
 
     synchronized long trackingTimeMs() {
         checkpoint(SystemClock.elapsedRealtime());
         return prefs.getLong(TRACKING_HOURS_MS, 0L);
     }
+
+    /** A local-first account snapshot. Session-only foreground state is deliberately excluded. */
+    synchronized JSONObject exportAccountState() throws JSONException {
+        checkpoint(SystemClock.elapsedRealtime());
+        resetDayIfNeeded();
+        JSONObject state = new JSONObject();
+        for (Map.Entry<String, ?> entry : prefs.getAll().entrySet()) {
+            if (isAccountStateKey(entry.getKey())) state.put(entry.getKey(), entry.getValue());
+        }
+        state.put(STATE_UPDATED_AT, prefs.getLong(STATE_UPDATED_AT, 0L));
+        state.put("state_format_version", 1);
+        return state;
+    }
+
+    /** Only a strictly newer cloud snapshot can replace local state. */
+    synchronized boolean restoreAccountStateIfNewer(JSONObject cloudState) {
+        if (cloudState == null) return false;
+        JSONObject state = cloudState.optJSONObject("state");
+        if (state == null) state = cloudState;
+        long cloudUpdatedAt = state.optLong(STATE_UPDATED_AT, -1L);
+        if (cloudUpdatedAt < 0L || cloudUpdatedAt <= prefs.getLong(STATE_UPDATED_AT, 0L)
+                || !state.optBoolean(INITIALIZED, false)) return false;
+
+        int study = checkedRange(state.optInt(RATIO_STUDY, DEFAULT_STUDY_MINUTES), 15, 180, DEFAULT_STUDY_MINUTES);
+        int breakMinutes = checkedRange(state.optInt(RATIO_BREAK, DEFAULT_BREAK_MINUTES), 1, 30, DEFAULT_BREAK_MINUTES);
+        long balance = clamp(state.optLong(BALANCE, 5 * 60_000L), 0L, MAX_BALANCE_MS);
+        long tracked = Math.max(0L, state.optLong(TRACKING_HOURS_MS, 0L));
+        long todayStudy = Math.max(0L, state.optLong(TODAY_STUDY_MS, 0L));
+        long xp = Math.max(0L, state.optLong(XP, 0L));
+        long earnRemainder = clamp(state.optLong(EARN_REMAINDER, 0L), 0L, study - 1L);
+        long xpRemainder = clamp(state.optLong(XP_REMAINDER, 0L), 0L, 59_999L);
+        int milestone = validMilestone(state.optInt(LAST_MILESTONE_HOURS, 0));
+        String cloudToday = state.optString(TODAY_DATE, today());
+
+        SharedPreferences.Editor edit = prefs.edit();
+        for (String key : prefs.getAll().keySet()) {
+            if (isAccountStateKey(key) || LAST_TICK.equals(key)
+                    || ACTIVE_PACKAGE.equals(key) || ACTIVE_MODE.equals(key)) edit.remove(key);
+        }
+        edit.putBoolean(INITIALIZED, true)
+                .putBoolean(SETUP_COMPLETE, state.optBoolean(SETUP_COMPLETE, false))
+                .putBoolean(TRACKING_ENABLED, state.optBoolean(TRACKING_ENABLED, false))
+                .putInt(RATIO_STUDY, study).putInt(RATIO_BREAK, breakMinutes)
+                .putLong(BALANCE, balance).putLong(EARN_REMAINDER, earnRemainder).putLong(XP_REMAINDER, xpRemainder)
+                .putLong(TRACKING_HOURS_MS, tracked).putLong(XP, xp).putInt(STREAK, Math.max(0, state.optInt(STREAK, 0)))
+                .putLong(TODAY_STUDY_MS, todayStudy).putString(TODAY_DATE, cloudToday)
+                .putString(LAST_STUDY_DATE, state.optString(LAST_STUDY_DATE, ""))
+                .putInt(LAST_MILESTONE_HOURS, milestone)
+                .putLong(STATE_UPDATED_AT, cloudUpdatedAt)
+                .putLong(LAST_TICK, SystemClock.elapsedRealtime())
+                .putString(ACTIVE_PACKAGE, "").putString(ACTIVE_MODE, "");
+        for (java.util.Iterator<String> keys = state.keys(); keys.hasNext();) {
+            String key = keys.next();
+            if (!key.startsWith("rule:")) continue;
+            String packageName = key.substring("rule:".length());
+            String category = state.optString(key, "");
+            if (isPackageName(packageName) && isKnownCategory(category)) edit.putString(key, category);
+        }
+        edit.apply();
+        resetDayIfNeeded();
+        return true;
+    }
+
+    synchronized String accountOwnerId() { return accountMeta.getString(ACCOUNT_OWNER, ""); }
+
+    synchronized boolean canSyncWithAccount(String userId) {
+        String owner = accountOwnerId();
+        return owner.isEmpty() || owner.equals(userId);
+    }
+
+    synchronized void markAccountOwner(String userId) {
+        if (userId != null && !userId.isEmpty() && canSyncWithAccount(userId)) {
+            accountMeta.edit().putString(ACCOUNT_OWNER, userId).apply();
+        }
+    }
+
+    private boolean isAccountStateKey(String key) {
+        return BALANCE.equals(key) || RATIO_STUDY.equals(key) || RATIO_BREAK.equals(key)
+                || EARN_REMAINDER.equals(key) || XP_REMAINDER.equals(key) || INITIALIZED.equals(key)
+                || SETUP_COMPLETE.equals(key) || XP.equals(key) || STREAK.equals(key)
+                || LAST_STUDY_DATE.equals(key) || TODAY_STUDY_MS.equals(key) || TODAY_DATE.equals(key)
+                || TRACKING_ENABLED.equals(key) || TRACKING_HOURS_MS.equals(key)
+                || LAST_MILESTONE_HOURS.equals(key) || STATE_UPDATED_AT.equals(key) || key.startsWith("rule:");
+    }
+
+    private boolean isKnownCategory(String category) {
+        return PRODUCTIVE.equals(category) || UNPRODUCTIVE.equals(category)
+                || HALF.equals(category) || UNMENTIONED.equals(category);
+    }
+
+    private boolean isPackageName(String packageName) {
+        return packageName != null && packageName.length() <= 255
+                && packageName.matches("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+");
+    }
+
+    private int validMilestone(int value) {
+        return value == 50 || value == 100 || value == 200 || value == 500 || value == 1000 ? value : 0;
+    }
+
+    private int checkedRange(int value, int min, int max, int fallback) {
+        return value >= min && value <= max ? value : fallback;
+    }
+
+    private long clamp(long value, long min, long max) { return Math.max(min, Math.min(max, value)); }
 
     /** One-time milestones; returns the next newly earned milestone in hours, or zero. */
     synchronized int claimNextTrackingMilestone() {
@@ -114,10 +254,13 @@ final class EarnTimeStore {
         int[] bonusXp = {50, 100, 200, 500, 1000};
         for (int i = 0; i < milestones.length; i++) {
             if (milestones[i] > lastClaimed && tracked >= milestones[i] * 60L * 60_000L) {
-                prefs.edit().putInt(LAST_MILESTONE_HOURS, milestones[i])
+                SharedPreferences.Editor reward = prefs.edit();
+                reward.putInt(LAST_MILESTONE_HOURS, milestones[i])
                         .putLong(BALANCE, Math.min(24L * 60 * 60_000L,
                                 prefs.getLong(BALANCE, 0L) + bonusMinutes[i] * 60_000L))
-                        .putLong(XP, prefs.getLong(XP, 0L) + bonusXp[i]).apply();
+                        .putLong(XP, prefs.getLong(XP, 0L) + bonusXp[i]);
+                touchState(reward);
+                reward.apply();
                 return milestones[i];
             }
         }
@@ -147,8 +290,10 @@ final class EarnTimeStore {
             if (balance < SETTINGS_UNLOCK_MS) return RATIO_NEEDS_BALANCE;
             balance -= SETTINGS_UNLOCK_MS;
         }
-        prefs.edit().putInt(RATIO_STUDY, studyMinutes).putInt(RATIO_BREAK, breakMinutes)
-                .putLong(BALANCE, balance).putLong(EARN_REMAINDER, 0L).putLong(LAST_TICK, elapsedNow).apply();
+        SharedPreferences.Editor edit = prefs.edit().putInt(RATIO_STUDY, studyMinutes).putInt(RATIO_BREAK, breakMinutes)
+                .putLong(BALANCE, balance).putLong(EARN_REMAINDER, 0L).putLong(LAST_TICK, elapsedNow);
+        touchState(edit);
+        edit.apply();
         return RATIO_UPDATED;
     }
 
@@ -170,7 +315,7 @@ final class EarnTimeStore {
         long balance = prefs.getLong(BALANCE, 0L);
         SharedPreferences.Editor edit = prefs.edit();
 
-        boolean enabled = prefs.getBoolean(TRACKING_ENABLED, true);
+        boolean enabled = prefs.getBoolean(TRACKING_ENABLED, false) && hasMonitoringPermission(context);
         if (enabled && elapsed > 0L) {
             edit.putLong(TRACKING_HOURS_MS, prefs.getLong(TRACKING_HOURS_MS, 0L) + elapsed);
         }
@@ -189,7 +334,9 @@ final class EarnTimeStore {
         } else if (spending && elapsed > 0L) {
             balance = Math.max(0L, balance - elapsed);
         }
-        edit.putLong(BALANCE, balance).putLong(LAST_TICK, now).apply();
+        edit.putLong(BALANCE, balance).putLong(LAST_TICK, now);
+        if (enabled && elapsed > 0L) touchState(edit);
+        edit.apply();
     }
 
     private void recordStudy(SharedPreferences.Editor edit, long elapsed, long now) {
@@ -212,7 +359,9 @@ final class EarnTimeStore {
     private void resetDayIfNeeded() {
         String today = today();
         if (!today.equals(prefs.getString(TODAY_DATE, ""))) {
-            prefs.edit().putString(TODAY_DATE, today).putLong(TODAY_STUDY_MS, 0L).apply();
+            SharedPreferences.Editor edit = prefs.edit().putString(TODAY_DATE, today).putLong(TODAY_STUDY_MS, 0L);
+            touchState(edit);
+            edit.apply();
         }
     }
 
@@ -258,6 +407,25 @@ final class EarnTimeStore {
         if (hours > 0L) return String.format(Locale.US, "%dh %02dm", hours, minutes);
         if (minutes > 0L) return String.format(Locale.US, "%dm %02ds", minutes, seconds);
         return seconds + "s";
+    }
+
+    private void touchState(SharedPreferences.Editor edit) {
+        long previous = prefs.getLong(STATE_UPDATED_AT, 0L);
+        long next = Math.max(System.currentTimeMillis(), previous == Long.MAX_VALUE ? previous : previous + 1L);
+        edit.putLong(STATE_UPDATED_AT, next);
+    }
+
+    static boolean hasMonitoringPermission(Context context) {
+        AccessibilityManager manager = (AccessibilityManager) context.getSystemService(Context.ACCESSIBILITY_SERVICE);
+        if (manager == null || !manager.isEnabled()) return false;
+        List<AccessibilityServiceInfo> enabledServices =
+                manager.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK);
+        for (AccessibilityServiceInfo service : enabledServices) {
+            String id = service.getId();
+            if (id != null && id.contains(context.getPackageName())
+                    && id.contains(EarnTimeAccessibilityService.class.getSimpleName())) return true;
+        }
+        return false;
     }
 
     private static String today() { return dateAt(System.currentTimeMillis()); }

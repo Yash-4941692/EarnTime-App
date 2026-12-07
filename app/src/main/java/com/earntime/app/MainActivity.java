@@ -1,8 +1,8 @@
 package com.earntime.app;
 
-import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
@@ -13,6 +13,7 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
@@ -22,10 +23,13 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.Editable;
+import android.text.InputFilter;
+import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
-import android.view.accessibility.AccessibilityManager;
+import android.view.Window;
+import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -86,6 +90,9 @@ public final class MainActivity extends Activity {
     private JSONArray discoverGroups = new JSONArray();
     private boolean groupLoading;
     private boolean updateCheckInFlight;
+    private boolean accountSyncInFlight;
+    private boolean accountSyncRetryRequested;
+    private String accountSyncStatus = "Sign in to back up this device's data.";
     private long lastCloudSyncAt;
     private String currentTab = TAB_HOME;
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
@@ -111,7 +118,10 @@ public final class MainActivity extends Activity {
         @Override public void run() {
             updateLiveValues();
             int milestone = store == null ? 0 : store.claimNextTrackingMilestone();
-            if (milestone > 0 && !milestoneDialogVisible) showMilestoneCelebration(milestone);
+            if (milestone > 0) {
+                syncAccountState(true);
+                if (!milestoneDialogVisible) showMilestoneCelebration(milestone);
+            }
             uiHandler.postDelayed(this, 1000L);
         }
     };
@@ -131,6 +141,7 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         if (store != null) render();
+        if (cloud != null && cloud.isSignedIn()) syncAccountState(false);
         if (!resumePendingUpdateInstall()) checkForAppUpdate(false);
         uiHandler.removeCallbacks(uiTicker);
         uiHandler.post(uiTicker);
@@ -176,8 +187,8 @@ public final class MainActivity extends Activity {
                         groupLoading = false;
                         render();
                         Toast.makeText(this, "Signed in with Google", Toast.LENGTH_SHORT).show();
-                        // Profile sync is best-effort and cannot hold up or invalidate successful auth.
-                        cloudExecutor.execute(() -> { try { cloud.syncProfile(store.trackingTimeMs()); } catch (Exception ignored) { } });
+                        // Reconcile the local account snapshot in the background; auth success stays responsive.
+                        syncAccountState(true);
                         refreshGroups();
                     });
                 } catch (Exception error) {
@@ -292,13 +303,26 @@ public final class MainActivity extends Activity {
         tracking.addView(text("EARN TIME TRACKING", 10, muted, true));
         View trackingSpacer = new View(this);
         tracking.addView(trackingSpacer, new LinearLayout.LayoutParams(0, 1, 1f));
-        Button trackingToggle = pillButton(store.trackingEnabled() ? "ON  ·  Tap to pause" : "OFF  ·  Tap to start",
-                store.trackingEnabled() ? Color.rgb(35, 75, 74) : surfaceLight);
+        boolean monitoringPermission = isAccessibilityEnabled();
+        String trackingLabel = store.trackingEnabled()
+                ? (monitoringPermission ? "ON  ·  Tap to pause" : "WAITING FOR ACCESS  ·  Not counting")
+                : (monitoringPermission ? "OFF  ·  Tap to start" : "ACCESS NEEDED  ·  Enable first");
+        int trackingColor = store.trackingEnabled() && monitoringPermission ? Color.rgb(35, 75, 74)
+                : (monitoringPermission ? surfaceLight : Color.rgb(74, 61, 38));
+        Button trackingToggle = pillButton(trackingLabel, trackingColor);
         tracking.addView(trackingToggle);
         trackingToggle.setOnClickListener(v -> {
             boolean turnOn = !store.trackingEnabled();
-            store.setTrackingEnabled(turnOn, SystemClock.elapsedRealtime());
+            if (turnOn && !isAccessibilityEnabled()) {
+                showAccessDisclosure();
+                return;
+            }
+            if (!store.setTrackingEnabled(turnOn, SystemClock.elapsedRealtime())) {
+                showAccessDisclosure();
+                return;
+            }
             Toast.makeText(this, turnOn ? "EarnTime is on. Your enabled time is counting." : "EarnTime paused. No tracking or blocking while off.", Toast.LENGTH_LONG).show();
+            syncAccountState(true);
             render();
         });
         LinearLayout.LayoutParams trackingLp = match(); trackingLp.bottomMargin = dp(12); page.addView(tracking, trackingLp);
@@ -408,6 +432,7 @@ public final class MainActivity extends Activity {
             finish.setOnClickListener(v -> {
                 store.finishSetup();
                 Toast.makeText(this, "Setup complete. Rule loosening now costs 10 minutes.", Toast.LENGTH_LONG).show();
+                syncAccountState(true);
                 render();
             });
             LinearLayout.LayoutParams setupLp = match(); setupLp.bottomMargin = dp(13); page.addView(setup, setupLp);
@@ -460,6 +485,7 @@ public final class MainActivity extends Activity {
                 if (store.setupComplete() && permissiveness(next) > permissiveness(old)) {
                     Toast.makeText(this, "Rule loosened · 10 minutes spent", Toast.LENGTH_SHORT).show();
                 }
+                syncAccountState(true);
             });
             row.addView(category);
         }
@@ -569,7 +595,7 @@ public final class MainActivity extends Activity {
             LinearLayout login = gradientPanel(new int[]{Color.rgb(27, 51, 61), Color.rgb(25, 33, 55)}, 24);
             login.setOrientation(LinearLayout.VERTICAL);
             login.addView(text("ONE ACCOUNT, ALL YOUR GROUPS", 10, mint, true));
-            TextView loginNote = text("Sign in with Google to save your on-time score to Supabase, create or find groups, and invite your friends.", 13, white, false);
+            TextView loginNote = text("Sign in with Google to back up your app rules, break balance, study progress, and on-time to your account — then create groups and invite friends.", 13, white, false);
             LinearLayout.LayoutParams noteLp = wrap(); noteLp.topMargin = dp(8); login.addView(loginNote, noteLp);
             Button signIn = pillButton(groupLoading ? "Connecting…" : "Continue with Google", mint);
             LinearLayout.LayoutParams signInLp = wrap(); signInLp.topMargin = dp(12); login.addView(signIn, signInLp);
@@ -591,13 +617,24 @@ public final class MainActivity extends Activity {
         accountTop.addView(accountCopy, new LinearLayout.LayoutParams(0, -2, 1f));
         Button signOut = pillButton("Sign out", surfaceLight); signOut.setTextSize(10); accountTop.addView(signOut);
         signOut.setOnClickListener(v -> {
+            if (accountSyncInFlight) {
+                Toast.makeText(this, "Please wait for the account backup to finish before signing out.", Toast.LENGTH_LONG).show();
+                return;
+            }
             cloud.signOut();
             if (googleSignInClient != null) googleSignInClient.signOut();
             joinedGroups = new JSONArray(); discoverGroups = new JSONArray(); render();
         });
         account.addView(accountTop);
-        TextView onTime = text("Your synced on-time  ·  " + EarnTimeStore.formatDuration(store.trackingTimeMs()), 12, mint, true);
+        TextView onTime = text("Total EarnTime on  ·  " + EarnTimeStore.formatDuration(store.trackingTimeMs()), 12, mint, true);
         LinearLayout.LayoutParams onLp = wrap(); onLp.topMargin = dp(7); account.addView(onTime, onLp);
+        TextView backupStatus = text(accountSyncStatus, 11,
+                accountSyncStatus.startsWith("Backup pending") || accountSyncStatus.startsWith("This device") ? gold : muted, false);
+        LinearLayout.LayoutParams backupLp = wrap(); backupLp.topMargin = dp(7); account.addView(backupStatus, backupLp);
+        Button syncNow = pillButton(accountSyncInFlight ? "Syncing account…" : "Sync now", surfaceLight);
+        syncNow.setEnabled(!accountSyncInFlight);
+        LinearLayout.LayoutParams syncLp = wrap(); syncLp.topMargin = dp(8); account.addView(syncNow, syncLp);
+        syncNow.setOnClickListener(v -> syncAccountState(true));
         LinearLayout.LayoutParams accountLp = match(); accountLp.bottomMargin = dp(13); page.addView(account, accountLp);
 
         LinearLayout actions = new LinearLayout(this);
@@ -673,53 +710,244 @@ public final class MainActivity extends Activity {
     }
 
     private void showCreateGroupDialog() {
+        Dialog dialog = new Dialog(this);
+        FrameLayout scrim = new FrameLayout(this);
+        scrim.setBackgroundColor(Color.argb(208, 5, 10, 20));
+        scrim.setClickable(true);
+
+        LinearLayout card = gradientPanel(new int[]{Color.rgb(27, 42, 61), Color.rgb(18, 26, 42)}, 28);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(22), dp(18), dp(22), dp(20));
+        card.setClickable(true);
+        card.setOnClickListener(v -> { });
+        int maxHeight = Math.max(dp(260), getResources().getDisplayMetrics().heightPixels - dp(80));
+        int cardHeight = Math.min(dp(610), maxHeight);
+        int cardWidth = Math.min(dp(460), getResources().getDisplayMetrics().widthPixels - dp(32));
+        FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(cardWidth, cardHeight, Gravity.CENTER);
+        scrim.addView(card, cardLp);
+
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        TextView eyebrow = text("FOCUS CREW  ·  NEW GROUP", 10, mint, true);
+        header.addView(eyebrow, new LinearLayout.LayoutParams(0, -2, 1f));
+        Button close = pillButton("×", surfaceLight);
+        close.setTextSize(19); close.setMinWidth(dp(42)); close.setMinHeight(dp(42));
+        close.setPadding(0, 0, 0, 0); close.setContentDescription("Close group creation");
+        header.addView(close);
+        card.addView(header);
+
+        TextView title = text("Create your\nfocus circle", 26, white, true);
+        LinearLayout.LayoutParams titleLp = wrap(); titleLp.topMargin = dp(12); card.addView(title, titleLp);
+        TextView subtitle = text("Build a small space to stay motivated, share progress, and celebrate focused time together.", 13, muted, false);
+        LinearLayout.LayoutParams subtitleLp = wrap(); subtitleLp.topMargin = dp(6); subtitleLp.bottomMargin = dp(13); card.addView(subtitle, subtitleLp);
+
+        ScrollView formScroll = new ScrollView(this);
+        formScroll.setFillViewport(false);
+        formScroll.setClipToPadding(false);
         LinearLayout form = new LinearLayout(this);
         form.setOrientation(LinearLayout.VERTICAL);
-        form.setPadding(dp(18), dp(8), dp(18), dp(12));
-        form.setBackground(surfaceDrawable(surface, 20));
+        formScroll.addView(form, new FrameLayout.LayoutParams(-1, -2));
+        card.addView(formScroll, new LinearLayout.LayoutParams(-1, 0, 1f));
 
+        TextView nameLabel = text("GROUP NAME", 10, muted, true);
+        LinearLayout.LayoutParams nameLabelLp = wrap(); nameLabelLp.bottomMargin = dp(7); form.addView(nameLabel, nameLabelLp);
         EditText name = new EditText(this);
-        name.setSingleLine(true); name.setHint("Give your group a name");
+        name.setSingleLine(true); name.setHint("e.g. Morning Study Crew");
         name.setTextColor(white); name.setHintTextColor(muted); name.setTextSize(15);
+        name.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        name.setFilters(new InputFilter[]{new InputFilter.LengthFilter(48)});
         name.setPadding(dp(14), dp(9), dp(14), dp(9));
         name.setBackground(surfaceDrawable(surfaceLight, 14));
         form.addView(name, matchHeight(dp(52)));
+        TextView characterCount = text("0 / 48", 10, muted, false);
+        characterCount.setGravity(Gravity.RIGHT);
+        LinearLayout.LayoutParams countLp = match(); countLp.topMargin = dp(4); form.addView(characterCount, countLp);
+        TextView visibilityLabel = text("WHO CAN JOIN?", 10, muted, true);
+        LinearLayout.LayoutParams visibilityLp = wrap(); visibilityLp.topMargin = dp(14); visibilityLp.bottomMargin = dp(7); form.addView(visibilityLabel, visibilityLp);
 
-        TextView visibilityLabel = text("GROUP VISIBILITY", 10, muted, true);
-        LinearLayout.LayoutParams labelLp = wrap(); labelLp.topMargin = dp(17); labelLp.bottomMargin = dp(8);
-        form.addView(visibilityLabel, labelLp);
+        boolean[] isPublic = {true};
         LinearLayout choices = new LinearLayout(this);
         choices.setOrientation(LinearLayout.HORIZONTAL);
-        TextView publicOption = text("PUBLIC\nAnyone can discover", 12, white, true);
-        TextView privateOption = text("PRIVATE\nInvite code only", 12, white, true);
-        publicOption.setGravity(Gravity.CENTER); privateOption.setGravity(Gravity.CENTER);
-        publicOption.setPadding(dp(6), dp(13), dp(6), dp(13)); privateOption.setPadding(dp(6), dp(13), dp(6), dp(13));
-        choices.addView(publicOption, new LinearLayout.LayoutParams(0, dp(74), 1f));
-        LinearLayout.LayoutParams privateLp = new LinearLayout.LayoutParams(0, dp(74), 1f); privateLp.leftMargin = dp(9);
-        choices.addView(privateOption, privateLp); form.addView(choices);
-        boolean[] isPublic = {true};
+        LinearLayout publicOption = panel();
+        publicOption.setPadding(dp(12), dp(12), dp(10), dp(12));
+        LinearLayout privateOption = panel();
+        privateOption.setPadding(dp(12), dp(12), dp(10), dp(12));
+        TextView publicName = text("PUBLIC", 12, white, true);
+        TextView publicHelp = text("Discoverable by everyone", 10, muted, false);
+        TextView privateName = text("PRIVATE", 12, white, true);
+        TextView privateHelp = text("Join with an invite code", 10, muted, false);
+        publicOption.addView(publicName);
+        LinearLayout.LayoutParams publicHelpLp = wrap(); publicHelpLp.topMargin = dp(5); publicOption.addView(publicHelp, publicHelpLp);
+        privateOption.addView(privateName);
+        LinearLayout.LayoutParams privateHelpLp = wrap(); privateHelpLp.topMargin = dp(5); privateOption.addView(privateHelp, privateHelpLp);
+        choices.addView(publicOption, new LinearLayout.LayoutParams(0, dp(80), 1f));
+        LinearLayout.LayoutParams privateOptionLp = new LinearLayout.LayoutParams(0, dp(80), 1f);
+        privateOptionLp.leftMargin = dp(9); choices.addView(privateOption, privateOptionLp);
+        form.addView(choices);
         Runnable updateSelection = () -> {
             publicOption.setBackground(surfaceDrawable(isPublic[0] ? Color.rgb(35, 75, 74) : surfaceLight, 15));
             privateOption.setBackground(surfaceDrawable(isPublic[0] ? surfaceLight : Color.rgb(74, 61, 38), 15));
-            publicOption.setTextColor(isPublic[0] ? mint : white);
-            privateOption.setTextColor(isPublic[0] ? white : gold);
+            publicName.setTextColor(isPublic[0] ? mint : white);
+            privateName.setTextColor(isPublic[0] ? white : gold);
+            publicOption.setContentDescription("Public group, " + (isPublic[0] ? "selected" : "not selected"));
+            privateOption.setContentDescription("Private group, " + (!isPublic[0] ? "selected" : "not selected"));
         };
         updateSelection.run();
         publicOption.setOnClickListener(v -> { isPublic[0] = true; updateSelection.run(); });
         privateOption.setOnClickListener(v -> { isPublic[0] = false; updateSelection.run(); });
 
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Create a focus group").setView(form)
-                .setPositiveButton("Create", (d, which) -> {
-                    String groupName = name.getText().toString().trim();
-                    if (groupName.length() < 2) { showCloudError("Use at least two characters for the group name."); return; }
-                    boolean publicGroup = isPublic[0];
-                    performCloud("Creating group…", () -> cloud.createGroup(groupName, publicGroup));
-                }).setNegativeButton("Cancel", null).create();
-        dialog.setOnShowListener(d -> {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(Color.rgb(25, 112, 91));
-            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setTextColor(Color.rgb(75, 91, 112));
+        TextView feedback = text("", 11, gold, false);
+        feedback.setVisibility(View.GONE);
+        LinearLayout.LayoutParams feedbackLp = wrap(); feedbackLp.topMargin = dp(8); form.addView(feedback, feedbackLp);
+        name.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                characterCount.setText(s.length() + " / 48");
+                if (feedback.getVisibility() == View.VISIBLE && s.toString().trim().length() >= 2) feedback.setVisibility(View.GONE);
+            }
+            @Override public void afterTextChanged(Editable s) { }
         });
+
+        LinearLayout footer = new LinearLayout(this);
+        footer.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams footerLp = match(); footerLp.topMargin = dp(12); card.addView(footer, footerLp);
+        Button create = pillButton("Create group", mint);
+        create.setTextColor(Color.rgb(10, 36, 32));
+        footer.addView(create, new LinearLayout.LayoutParams(0, dp(50), 1f));
+        ProgressBar spinner = new ProgressBar(this);
+        spinner.setIndeterminate(true); spinner.setIndeterminateTintList(ColorStateList.valueOf(mint));
+        spinner.setVisibility(View.GONE);
+        LinearLayout.LayoutParams spinnerLp = new LinearLayout.LayoutParams(dp(25), dp(25)); spinnerLp.leftMargin = dp(12);
+        footer.addView(spinner, spinnerLp);
+
+        boolean[] requestInFlight = {false};
+        Runnable closeDialog = () -> { if (!requestInFlight[0]) dismissCreateDialog(dialog, card); };
+        scrim.setOnClickListener(v -> closeDialog.run());
+        close.setOnClickListener(v -> closeDialog.run());
+        create.setOnClickListener(v -> {
+            String groupName = name.getText().toString().trim();
+            if (groupName.length() < 2) {
+                feedback.setText("Please use at least two characters for the group name.");
+                feedback.setVisibility(View.VISIBLE); name.requestFocus(); return;
+            }
+            if (groupName.length() > 48) {
+                feedback.setText("Group names can be up to 48 characters.");
+                feedback.setVisibility(View.VISIBLE); name.requestFocus(); return;
+            }
+            feedback.setVisibility(View.GONE);
+            requestInFlight[0] = true;
+            submitCreateGroup(groupName, isPublic[0], dialog, card, create, spinner, feedback, requestInFlight);
+        });
+
+        dialog.setContentView(scrim);
+        dialog.setCancelable(true);
+        dialog.setCanceledOnTouchOutside(false);
         dialog.show();
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            window.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT);
+            window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        }
+        card.setAlpha(0f); card.setScaleX(0.94f); card.setScaleY(0.94f); card.setTranslationY(dp(16));
+        card.animate().alpha(1f).scaleX(1f).scaleY(1f).translationY(0f)
+                .setDuration(220L).setInterpolator(new android.view.animation.AccelerateDecelerateInterpolator()).start();
+    }
+
+    private void submitCreateGroup(String groupName, boolean isPublic, Dialog dialog, LinearLayout card,
+                                   Button create, ProgressBar spinner, TextView feedback, boolean[] requestInFlight) {
+        if (cloudExecutor == null || cloudExecutor.isShutdown()) {
+            requestInFlight[0] = false;
+            feedback.setText("EarnTime is closing. Please reopen the app and try again.");
+            feedback.setVisibility(View.VISIBLE); return;
+        }
+        create.setEnabled(false); create.setText("Creating your group…"); spinner.setVisibility(View.VISIBLE);
+        dialog.setCancelable(false);
+        cloudExecutor.execute(() -> {
+            try {
+                JSONObject created = cloud.createGroup(groupName, isPublic);
+                String inviteCode = created.optString("invite_code", "");
+                runOnUiThread(() -> {
+                    requestInFlight[0] = false;
+                    if (isFinishing() || !dialog.isShowing()) return;
+                    showCreateGroupSuccess(dialog, card, groupName, isPublic, inviteCode);
+                    refreshGroups();
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> {
+                    if (isFinishing() || !dialog.isShowing()) return;
+                    requestInFlight[0] = false;
+                    create.setEnabled(true); create.setText("Try again"); spinner.setVisibility(View.GONE);
+                    dialog.setCancelable(true);
+                    feedback.setText("We couldn't create the group yet. Check your connection and try again.");
+                    feedback.setVisibility(View.VISIBLE);
+                });
+            }
+        });
+    }
+
+    private void showCreateGroupSuccess(Dialog dialog, LinearLayout card, String groupName,
+                                        boolean isPublic, String inviteCode) {
+        card.removeAllViews();
+        card.setGravity(Gravity.CENTER);
+        TextView check = text("✓", 45, mint, true); check.setGravity(Gravity.CENTER);
+        card.addView(check, new LinearLayout.LayoutParams(-1, dp(72)));
+        TextView title = text("Your group is ready", 25, white, true); title.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams titleLp = match(); titleLp.topMargin = dp(9); card.addView(title, titleLp);
+        TextView name = text(groupName, 17, mint, true); name.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams nameLp = match(); nameLp.topMargin = dp(7); card.addView(name, nameLp);
+        TextView message = text(isPublic ? "Your group is discoverable in Public Groups. Share the invite code with friends too."
+                : "Your private group is ready. Share this code with the people you'd like to invite.", 13, muted, false);
+        message.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams messageLp = match(); messageLp.topMargin = dp(9); card.addView(message, messageLp);
+        if (inviteCode != null && !inviteCode.isEmpty()) {
+            TextView code = text(inviteCode, 22, gold, true); code.setGravity(Gravity.CENTER);
+            code.setLetterSpacing(0.12f);
+            code.setPadding(dp(12), dp(14), dp(12), dp(14));
+            code.setBackground(surfaceDrawable(surfaceLight, 15));
+            LinearLayout.LayoutParams codeLp = match(); codeLp.topMargin = dp(17); card.addView(code, codeLp);
+            Button copy = pillButton("Copy invite code", surfaceLight);
+            LinearLayout.LayoutParams copyLp = matchHeight(dp(46)); copyLp.topMargin = dp(8); card.addView(copy, copyLp);
+            copy.setOnClickListener(v -> {
+                android.content.ClipboardManager clipboard = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                if (clipboard != null) clipboard.setPrimaryClip(android.content.ClipData.newPlainText("EarnTime invite code", inviteCode));
+                Toast.makeText(this, "Invite code copied", Toast.LENGTH_SHORT).show();
+            });
+        }
+        LinearLayout actions = new LinearLayout(this);
+        LinearLayout.LayoutParams actionsLp = match(); actionsLp.topMargin = dp(15); card.addView(actions, actionsLp);
+        Button invite = pillButton("Invite friends", mint); invite.setTextColor(Color.rgb(10, 36, 32));
+        Button done = pillButton("Done", surfaceLight);
+        actions.addView(invite, new LinearLayout.LayoutParams(0, dp(48), 1f));
+        LinearLayout.LayoutParams doneLp = new LinearLayout.LayoutParams(0, dp(48), 1f); doneLp.leftMargin = dp(9);
+        actions.addView(done, doneLp);
+        invite.setOnClickListener(v -> dismissCreateDialog(dialog, card, () -> shareGroupInvite(groupName, inviteCode)));
+        done.setOnClickListener(v -> dismissCreateDialog(dialog, card, () -> { if (TAB_GROUPS.equals(currentTab)) render(); }));
+        dialog.setCancelable(true);
+        check.setScaleX(0.5f); check.setScaleY(0.5f); check.setAlpha(0f);
+        check.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(260L).start();
+    }
+
+    private void dismissCreateDialog(Dialog dialog, View card) { dismissCreateDialog(dialog, card, null); }
+
+    private void dismissCreateDialog(Dialog dialog, View card, Runnable afterDismiss) {
+        if (!dialog.isShowing()) return;
+        card.animate().alpha(0f).translationY(dp(12)).setDuration(150L)
+                .withEndAction(() -> {
+                    dialog.dismiss();
+                    if (afterDismiss != null) afterDismiss.run();
+                }).start();
+    }
+
+    private void shareGroupInvite(String groupName, String inviteCode) {
+        if (inviteCode == null || inviteCode.isEmpty()) {
+            showCloudError("The group was created, but its invite code could not be loaded. Open Groups and try Invite friends.");
+            return;
+        }
+        Intent share = new Intent(Intent.ACTION_SEND); share.setType("text/plain");
+        share.putExtra(Intent.EXTRA_SUBJECT, "Join my EarnTime focus group");
+        share.putExtra(Intent.EXTRA_TEXT, "Join my EarnTime group \"" + groupName + "\" and compete on focused on-time. Open EarnTime → Groups → Join by invite code, then enter: " + inviteCode);
+        startActivity(Intent.createChooser(share, "Invite friends"));
     }
 
     private void showJoinGroupDialog() {
@@ -743,6 +971,57 @@ public final class MainActivity extends Activity {
     }
 
     private interface CloudAction { void run() throws Exception; }
+
+    private void syncAccountState(boolean force) {
+        if (cloud == null || store == null || !cloud.isConfigured() || !cloud.isSignedIn()
+                || cloudExecutor == null || cloudExecutor.isShutdown()) return;
+        if (accountSyncInFlight) {
+            if (force) accountSyncRetryRequested = true;
+            return;
+        }
+        long now = SystemClock.elapsedRealtime();
+        if (!force && lastCloudSyncAt != 0L && now - lastCloudSyncAt < 60_000L) return;
+        lastCloudSyncAt = now;
+        String userId = cloud.userId();
+        if (!store.canSyncWithAccount(userId)) {
+            accountSyncStatus = "This device's local data is linked to a different Google account. It has not been uploaded to this account.";
+            if (TAB_GROUPS.equals(currentTab)) render();
+            // Create/update only this account's leaderboard profile; never send the other account's local score.
+            cloudExecutor.execute(() -> { try { cloud.syncProfile(0L); } catch (Exception ignored) { } });
+            return;
+        }
+        accountSyncInFlight = true;
+        accountSyncStatus = "Backing up your rules and progress…";
+        if (TAB_GROUPS.equals(currentTab)) render();
+        cloudExecutor.execute(() -> {
+            try {
+                JSONObject localSnapshot = store.exportAccountState();
+                JSONObject canonicalSnapshot = cloud.syncAccountState(localSnapshot);
+                boolean restored = store.restoreAccountStateIfNewer(canonicalSnapshot);
+                store.markAccountOwner(userId);
+                cloud.syncProfile(store.trackingTimeMs());
+                runOnUiThread(() -> {
+                    accountSyncInFlight = false;
+                    boolean retry = accountSyncRetryRequested;
+                    accountSyncRetryRequested = false;
+                    accountSyncStatus = restored ? "Latest account backup restored to this device." : "Your app data is backed up to your account.";
+                    if (restored || TAB_GROUPS.equals(currentTab)) render();
+                    if (restored) Toast.makeText(this, "Your account data has been restored.", Toast.LENGTH_LONG).show();
+                    if (retry) uiHandler.postDelayed(() -> syncAccountState(true), 250L);
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> {
+                    accountSyncInFlight = false;
+                    boolean retry = accountSyncRetryRequested;
+                    accountSyncRetryRequested = false;
+                    accountSyncStatus = "Backup pending — your local data is safe. Tap Sync now to retry.";
+                    if (TAB_GROUPS.equals(currentTab)) render();
+                    if (force) showCloudError("Account backup could not sync. Local data is still saved on this device; check your connection and confirm you ran the updated Supabase schema, then retry.");
+                    if (retry) uiHandler.postDelayed(() -> syncAccountState(true), 500L);
+                });
+            }
+        });
+    }
 
     private void performCloud(String progressMessage, CloudAction action) {
         if (groupLoading) return;
@@ -878,7 +1157,9 @@ public final class MainActivity extends Activity {
         access.addView(text("APP MONITORING", 10, muted, true));
         TextView accessStatus = text(enabled ? "Enabled" : "Not enabled", 18, enabled ? mint : gold, true);
         LinearLayout.LayoutParams statusLp = wrap(); statusLp.topMargin = dp(7); access.addView(accessStatus, statusLp);
-        TextView accessDescription = text("Android Accessibility access lets EarnTime identify which app is active and display the blocker. In YouTube only, it checks UI labels to detect Home and move you to Search. No screen text is stored or sent.", 12, muted, false);
+        TextView accessDescription = text(enabled
+                ? "The timer counts only while this access and the EarnTime tracking switch are both on. In YouTube only, EarnTime checks UI labels to detect Home and guide you to Search; screen text is never stored or sent."
+                : "Tracking and blocking stay paused until you grant this access and turn the EarnTime switch on. In YouTube only, labels are checked transiently to detect Home; screen text is never stored or sent.", 12, muted, false);
         LinearLayout.LayoutParams descLp = wrap(); descLp.topMargin = dp(5); access.addView(accessDescription, descLp);
         Button accessButton = pillButton("Review Android access", surfaceLight);
         LinearLayout.LayoutParams accessButtonLp = wrap(); accessButtonLp.topMargin = dp(10); access.addView(accessButton, accessButtonLp);
@@ -887,7 +1168,7 @@ public final class MainActivity extends Activity {
         LinearLayout policy = panel();
         LinearLayout.LayoutParams policyLp = match(); policyLp.bottomMargin = dp(15); page.addView(policy, policyLp);
         policy.addView(text("PRIVACY & PROTECTION", 10, muted, true));
-        TextView privacy = text("App rules, balance and study logs stay on this device. If you choose Google sign-in, your display name, total EarnTime-on hours and group memberships sync to your configured Supabase database for leaderboards. Play Protect may still warn about sideloaded apps that use Accessibility; EarnTime never hides or bypasses that warning.",  12, muted, false);
+        TextView privacy = text("Without sign-in, your rules, balance, earning ratio and progress stay on this device. If you choose Google sign-in, EarnTime backs up rules, break balance, ratio, study progress, streaks, milestones and enabled hours to your configured Supabase account, alongside your group memberships and leaderboard score. These account backups use row-level security; screen content and Accessibility labels are never uploaded. Android permissions are not copied to a new install and must be granted again.", 12, muted, false);
         LinearLayout.LayoutParams privacyLp = wrap(); privacyLp.topMargin = dp(7); policy.addView(privacy, privacyLp);
 
         LinearLayout updates = panel();
@@ -963,6 +1244,7 @@ public final class MainActivity extends Activity {
         }
         if (result == EarnTimeStore.RATIO_UNCHANGED) return;
         Toast.makeText(this, "Earn ratio updated", Toast.LENGTH_SHORT).show();
+        syncAccountState(true);
         render();
     }
 
@@ -1095,13 +1377,7 @@ public final class MainActivity extends Activity {
         }
         if (dailyProgress != null) dailyProgress.setFraction(Math.min(1f, store.todayStudyMs() / (60f * 60_000f)));
         if (dailyProgressText != null) dailyProgressText.setText(goalText());
-        long now = SystemClock.elapsedRealtime();
-        if (cloud != null && cloud.isConfigured() && cloud.isSignedIn()
-                && now - lastCloudSyncAt >= 60_000L && cloudExecutor != null && !cloudExecutor.isShutdown()) {
-            lastCloudSyncAt = now;
-            long onTime = store.trackingTimeMs();
-            cloudExecutor.execute(() -> { try { cloud.refreshProfileTime(onTime); } catch (Exception ignored) { } });
-        }
+        if (cloud != null && cloud.isConfigured() && cloud.isSignedIn()) syncAccountState(false);
     }
 
     private LinearLayout buildBottomNavigation() {
@@ -1189,19 +1465,13 @@ public final class MainActivity extends Activity {
     }
 
     private boolean isAccessibilityEnabled() {
-        AccessibilityManager manager = (AccessibilityManager) getSystemService(ACCESSIBILITY_SERVICE);
-        if (manager == null) return false;
-        List<AccessibilityServiceInfo> services = manager.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK);
-        for (AccessibilityServiceInfo service : services) {
-            if (service.getId() != null && service.getId().contains(getPackageName())) return true;
-        }
-        return false;
+        return EarnTimeStore.hasMonitoringPermission(this);
     }
 
     private void showAccessDisclosure() {
         new AlertDialog.Builder(this)
                 .setTitle("Why EarnTime needs Accessibility")
-                .setMessage("EarnTime uses the service to detect the foreground app and draw a blocker when earned time runs out. In YouTube only, it checks accessibility labels and view IDs to recognize Home and send you to Search. EarnTime does not collect passwords, capture screenshots, save page text, or send screen content off this device. If you opt into Google sign-in, only your profile name, cumulative enabled hours, and group/leaderboard data are sent to the configured Supabase project. Android displays a system permission warning for Accessibility, and Play Protect may separately warn about sideloaded apps. EarnTime cannot bypass Play Protect; do not disable it globally.")
+                .setMessage("EarnTime needs this user-granted Accessibility service to identify the foreground app and show focus overlays. The timer will not count or block until you enable this access and turn EarnTime tracking on. In YouTube only, it checks accessibility labels and view IDs to recognize Home and guide you to Search. EarnTime does not collect passwords, capture screenshots, save page text, or send screen content off this device. If you choose Google sign-in, your app rules, break balance, earning ratio, study progress, enabled hours, and group data are backed up to your configured Supabase project so they can be restored after reinstall. Android displays a system permission warning for Accessibility, and Play Protect may separately warn about sideloaded apps. EarnTime cannot bypass Play Protect; do not disable it globally.")
                 .setPositiveButton("Continue to Android Settings", (dialog, which) ->
                         startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)))
                 .setNegativeButton("Cancel", null)
@@ -1217,8 +1487,8 @@ public final class MainActivity extends Activity {
     private String getVersionName() {
         try {
             String version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-            return version == null ? "1.0.6" : version;
-        } catch (PackageManager.NameNotFoundException ignored) { return "1.0.6"; }
+            return version == null ? "1.0.7" : version;
+        } catch (PackageManager.NameNotFoundException ignored) { return "1.0.7"; }
     }
 
     private Button smallStepButton(String label) {
