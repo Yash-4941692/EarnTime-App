@@ -26,12 +26,21 @@ jobs:
       - uses: android-actions/setup-android@v4
       - name: Install Android SDK platform
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
-      - name: Build debug APK
-        run: gradle --no-daemon assembleDebug
+      - name: Reuse sideload signing key
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: earntime-android-debug-key-v1
+      - name: Build non-debuggable APK
+        run: gradle --no-daemon assembleRelease
+      - name: Verify APK signature
+        run: "$ANDROID_HOME/build-tools/35.0.0/apksigner verify --verbose app/build/outputs/apk/release/app-release.apk"
       - name: Name APK
+        id: apk
         run: |
           VERSION=$(sed -n "s/.*versionName '\([^']*\)'.*/\1/p" app/build.gradle)
-          cp app/build/outputs/apk/debug/app-debug.apk "EarnTime-Android-${VERSION}.apk"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          cp app/build/outputs/apk/release/app-release.apk "EarnTime-Android-${VERSION}.apk"
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
@@ -42,10 +51,11 @@ jobs:
         if: github.ref == 'refs/heads/arena/d7e325e1-earntime-app'
         run: |
           mkdir -p handoff
-          cp app/build/outputs/apk/debug/app-debug.apk handoff/EarnTime-Android-1.0.0.apk
+          rm -f handoff/EarnTime-Android-*.apk
+          cp app/build/outputs/apk/release/app-release.apk "handoff/EarnTime-Android-${{ steps.apk.outputs.version }}.apk"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add handoff/EarnTime-Android-1.0.0.apk
+          git add -A handoff/
           if git diff --cached --quiet; then exit 0; fi
           git commit -m "Attach Android APK for direct download"
           git push origin "HEAD:${GITHUB_REF_NAME}"

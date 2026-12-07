@@ -12,6 +12,8 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
+import android.provider.Settings;
 import android.view.Gravity;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
@@ -19,6 +21,9 @@ import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+
+import java.util.HashMap;
+import java.util.Map;
 
 /** Foreground-app timer and app-blocking overlay. YouTube text is inspected only for home/search UI state. */
 public final class EarnTimeAccessibilityService extends AccessibilityService {
@@ -36,13 +41,16 @@ public final class EarnTimeAccessibilityService extends AccessibilityService {
     private String foreground = "";
     private boolean searchTransition;
     private boolean screenReceiverRegistered;
+    private final Map<String, String> halfModesThisVisit = new HashMap<>();
+    private final Map<String, Runnable> pendingHalfModeResets = new HashMap<>();
 
     private final BroadcastReceiver screenReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
+                scheduleHalfModeReset(foreground);
                 foreground = "";
                 removeBlocker();
-                if (store != null) store.clearActive(System.currentTimeMillis());
+                if (store != null) store.clearActive(SystemClock.elapsedRealtime());
             }
         }
     };
@@ -50,7 +58,7 @@ public final class EarnTimeAccessibilityService extends AccessibilityService {
     private final Runnable ticker = new Runnable() {
         @Override public void run() {
             if (store != null) {
-                store.checkpoint(System.currentTimeMillis());
+                store.checkpoint(SystemClock.elapsedRealtime());
                 updateBlocker();
             }
             handler.postDelayed(this, 1000L);
@@ -60,7 +68,7 @@ public final class EarnTimeAccessibilityService extends AccessibilityService {
     @Override public void onServiceConnected() {
         super.onServiceConnected();
         store = new EarnTimeStore(this);
-        store.clearActive(System.currentTimeMillis());
+        store.resetActiveAfterRestart(SystemClock.elapsedRealtime());
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
         IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
@@ -75,13 +83,22 @@ public final class EarnTimeAccessibilityService extends AccessibilityService {
         if (packageName.equals(getPackageName())) {
             // Our own accessibility overlay can emit window events. Do not mistake it for foreground navigation.
             if (blocker != null) return;
+            scheduleHalfModeReset(foreground);
             foreground = "";
-            store.clearActive(System.currentTimeMillis());
+            store.clearActive(SystemClock.elapsedRealtime());
             return;
         }
         if (!packageName.equals(foreground)) {
+            if (!isTransientSystemUi(packageName)) scheduleHalfModeReset(foreground);
+            Runnable reset = pendingHalfModeResets.remove(packageName);
+            if (reset != null) handler.removeCallbacks(reset);
             foreground = packageName;
-            store.setActivePackage(packageName, System.currentTimeMillis());
+            long now = SystemClock.elapsedRealtime();
+            store.setActivePackage(packageName, now);
+            if (EarnTimeStore.HALF.equals(store.category(packageName))) {
+                String remembered = halfModesThisVisit.get(packageName);
+                if (remembered != null) store.setActiveMode(remembered, now);
+            }
         }
         if (!searchTransition) updateBlocker();
     }
@@ -94,9 +111,32 @@ public final class EarnTimeAccessibilityService extends AccessibilityService {
             try { unregisterReceiver(screenReceiver); } catch (Exception ignored) { }
             screenReceiverRegistered = false;
         }
-        if (store != null) store.clearActive(System.currentTimeMillis());
+        if (store != null) store.clearActive(SystemClock.elapsedRealtime());
         removeBlocker();
         super.onDestroy();
+    }
+
+    private boolean isTransientSystemUi(String packageName) {
+        if ("com.android.systemui".equals(packageName)
+                || "com.android.permissioncontroller".equals(packageName)
+                || "com.google.android.packageinstaller".equals(packageName)) return true;
+        String defaultIme = Settings.Secure.getString(getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD);
+        if (defaultIme != null && defaultIme.startsWith(packageName + "/")) return true;
+        return getPackageManager().getLaunchIntentForPackage(packageName) == null;
+    }
+
+    /** Keep a Half-unproductive choice through keyboard/system UI interruptions; reset after leaving for 2 minutes. */
+    private void scheduleHalfModeReset(String packageName) {
+        if (packageName == null || packageName.isEmpty()
+                || !EarnTimeStore.HALF.equals(store.category(packageName))) return;
+        Runnable old = pendingHalfModeResets.remove(packageName);
+        if (old != null) handler.removeCallbacks(old);
+        Runnable reset = () -> {
+            if (!packageName.equals(foreground)) halfModesThisVisit.remove(packageName);
+            pendingHalfModeResets.remove(packageName);
+        };
+        pendingHalfModeResets.put(packageName, reset);
+        handler.postDelayed(reset, 2 * 60_000L);
     }
 
     private void updateBlocker() {
@@ -135,8 +175,8 @@ public final class EarnTimeAccessibilityService extends AccessibilityService {
         }
         // An overlay pauses tracked time. Resume only once the foreground page is permitted again.
         if (!foreground.equals(store.activePackage())) {
-            store.setActivePackage(foreground, System.currentTimeMillis());
-            if (!mode.isEmpty()) store.setActiveMode(mode, System.currentTimeMillis());
+            store.setActivePackage(foreground, SystemClock.elapsedRealtime());
+            if (!mode.isEmpty()) store.setActiveMode(mode, SystemClock.elapsedRealtime());
         }
     }
 
@@ -153,8 +193,9 @@ public final class EarnTimeAccessibilityService extends AccessibilityService {
 
     private void chooseHalfMode(String mode) {
         removeBlocker();
-        store.setActivePackage(foreground, System.currentTimeMillis());
-        store.setActiveMode(mode, System.currentTimeMillis());
+        halfModesThisVisit.put(foreground, mode);
+        store.setActivePackage(foreground, SystemClock.elapsedRealtime());
+        store.setActiveMode(mode, SystemClock.elapsedRealtime());
         updateBlocker();
     }
 
@@ -164,8 +205,9 @@ public final class EarnTimeAccessibilityService extends AccessibilityService {
         showOverlay(OVERLAY_TIME, "Your screen time is up", "Study in a productive app to earn more time. Unproductive apps stay blocked until you earn it.",
                 "Open EarnTime", () -> {
                     removeBlocker();
+                    scheduleHalfModeReset(foreground);
                     foreground = "";
-                    store.clearActive(System.currentTimeMillis());
+                    store.clearActive(SystemClock.elapsedRealtime());
                     try {
                         Intent intent = new Intent(this, MainActivity.class);
                         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
@@ -173,8 +215,9 @@ public final class EarnTimeAccessibilityService extends AccessibilityService {
                     } catch (Exception ignored) { }
                 }, halfBreak ? "Switch to Study Mode" : null, halfBreak ? () -> {
                     removeBlocker();
-                    store.setActivePackage(foreground, System.currentTimeMillis());
-                    store.setActiveMode(EarnTimeStore.MODE_STUDY, System.currentTimeMillis());
+                    halfModesThisVisit.put(foreground, EarnTimeStore.MODE_STUDY);
+                    store.setActivePackage(foreground, SystemClock.elapsedRealtime());
+                    store.setActiveMode(EarnTimeStore.MODE_STUDY, SystemClock.elapsedRealtime());
                     updateBlocker();
                 } : null);
     }
@@ -193,9 +236,10 @@ public final class EarnTimeAccessibilityService extends AccessibilityService {
             handler.postDelayed(() -> {
                 searchTransition = false;
                 if (!foreground.isEmpty()) {
-                    store.setActivePackage(foreground, System.currentTimeMillis());
+                    store.setActivePackage(foreground, SystemClock.elapsedRealtime());
                     if (EarnTimeStore.HALF.equals(store.category(foreground))) {
-                        store.setActiveMode(EarnTimeStore.MODE_STUDY, System.currentTimeMillis());
+                        halfModesThisVisit.put(foreground, EarnTimeStore.MODE_STUDY);
+                        store.setActiveMode(EarnTimeStore.MODE_STUDY, SystemClock.elapsedRealtime());
                     }
                 }
                 updateBlocker();
@@ -273,7 +317,7 @@ public final class EarnTimeAccessibilityService extends AccessibilityService {
         if (blocker != null && kind.equals(overlayKind)) return;
         removeBlocker();
         // Do not keep earning or spending while a gate covers the foreground app.
-        store.pauseActive(System.currentTimeMillis());
+        store.pauseActive(SystemClock.elapsedRealtime());
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setGravity(Gravity.CENTER);

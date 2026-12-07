@@ -1,4 +1,4 @@
 <resources>
     <string name="app_name">EarnTime</string>
-    <string name="accessibility_service_description">EarnTime checks which app is in front to count study and break time and show blockers. In YouTube only, it checks accessibility labels and view IDs to detect the Home page and open Search. Screen content is not saved or sent off this device.</string>
+    <string name="accessibility_service_description">EarnTime uses foreground app names to count study and break time and show blockers. For YouTube only, it checks accessibility labels and view IDs to detect Home and open Search. It does not collect passwords or screenshots; screen text is not saved or sent off-device.</string>
 </resources>

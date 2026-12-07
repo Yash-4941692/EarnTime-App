@@ -2,6 +2,7 @@ package com.earntime.app;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.SystemClock;
 
 import java.text.SimpleDateFormat;
 import java.util.Date;
@@ -31,7 +32,7 @@ final class EarnTimeStore {
     private static final String LAST_STUDY_DATE = "last_study_date";
     private static final String TODAY_STUDY_MS = "today_study_ms";
     private static final String TODAY_DATE = "today_date";
-    private static final long MAX_CATCHUP_MS = 30_000L;
+    private static final long MAX_CATCHUP_MS = 24L * 60 * 60_000L;
 
     private final SharedPreferences prefs;
 
@@ -40,7 +41,7 @@ final class EarnTimeStore {
         if (!prefs.getBoolean(INITIALIZED, false)) {
             prefs.edit().putBoolean(INITIALIZED, true)
                     .putLong(BALANCE, 5 * 60_000L)
-                    .putLong(LAST_TICK, System.currentTimeMillis())
+                    .putLong(LAST_TICK, SystemClock.elapsedRealtime())
                     .putString(TODAY_DATE, today()).apply();
         }
     }
@@ -100,7 +101,7 @@ final class EarnTimeStore {
             long earned = numerator / 12L;
             edit.putLong(EARN_REMAINDER, numerator % 12L);
             balance = Math.min(24L * 60 * 60_000L, balance + earned);
-            recordStudy(edit, elapsed, now);
+            recordStudy(edit, elapsed, System.currentTimeMillis());
         } else if (spending && elapsed > 0L) {
             balance = Math.max(0L, balance - elapsed);
         }
@@ -144,6 +145,12 @@ final class EarnTimeStore {
     }
 
     synchronized void clearActive(long now) { setActivePackage("", now); }
+
+    /** Drop stale foreground state after Android restarts the service; don't charge the service gap. */
+    synchronized void resetActiveAfterRestart(long now) {
+        prefs.edit().putString(ACTIVE_PACKAGE, "").putString(ACTIVE_MODE, "")
+                .putLong(LAST_TICK, now).apply();
+    }
 
     synchronized void pauseActive(long now) {
         checkpoint(now);
