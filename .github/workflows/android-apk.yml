@@ -10,6 +10,7 @@ on:
 
 permissions:
   contents: write
+  statuses: write
 
 jobs:
   build:
@@ -32,7 +33,20 @@ jobs:
           path: ~/.android/debug.keystore
           key: earntime-android-debug-key-v1
       - name: Build non-debuggable APK
-        run: gradle --no-daemon assembleRelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          gradle --no-daemon assembleRelease --stacktrace > "$RUNNER_TEMP/gradle-build.log" 2>&1
+          RESULT=$?
+          cat "$RUNNER_TEMP/gradle-build.log"
+          if [ "$RESULT" -ne 0 ]; then
+            ERROR=$(grep -E 'What went wrong:|Execution failed|error:|AAPT:' "$RUNNER_TEMP/gradle-build.log" | tail -n 1 | cut -c1-140)
+            if [ -z "$ERROR" ]; then ERROR=$(tail -n 1 "$RUNNER_TEMP/gradle-build.log" | cut -c1-140); fi
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}" \
+              -f state=failure -f context=android-build-diagnostic -f description="$ERROR" || true
+            exit "$RESULT"
+          fi
       - name: Verify APK signature
         run: "$ANDROID_HOME/build-tools/35.0.0/apksigner verify --verbose app/build/outputs/apk/release/app-release.apk"
       - name: Name APK
