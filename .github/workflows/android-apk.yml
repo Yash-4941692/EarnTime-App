@@ -70,6 +70,15 @@ jobs:
           fi
       - name: Verify APK signature
         run: "$ANDROID_HOME/build-tools/35.0.0/apksigner verify --verbose app/build/outputs/apk/release/app-release.apk"
+      - name: Confirm stable APK signing certificate
+        run: |
+          KEY_SHA1=$(keytool -list -v -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey | awk -F': ' '/SHA1:/{print $2}' | tr -d ': ' | tr '[:lower:]' '[:upper:]')
+          APK_SHA1=$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs app/build/outputs/apk/release/app-release.apk | awk -F': ' '/certificate SHA-1 digest/{print $2}' | tr -d ': ' | tr '[:lower:]' '[:upper:]')
+          echo "Signing certificate SHA-1: $APK_SHA1"
+          if [ -z "$KEY_SHA1" ] || [ "$KEY_SHA1" != "$APK_SHA1" ]; then
+            echo "::error::APK signer does not match the persisted sideload keystore."
+            exit 1
+          fi
       - name: Name APK
         id: apk
         run: |
