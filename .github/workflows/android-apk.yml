@@ -61,7 +61,7 @@ jobs:
           RESULT=$?
           cat "$RUNNER_TEMP/gradle-build.log"
           if [ "$RESULT" -ne 0 ]; then
-            ERROR=$(grep -E 'error:|cannot find symbol|incompatible types|package .* does not exist|illegal start' "$RUNNER_TEMP/gradle-build.log" | head -n 1 | cut -c1-140)
+            ERROR=$(grep -E 'Duplicate class|error:|cannot find symbol|incompatible types|package .* does not exist|illegal start' "$RUNNER_TEMP/gradle-build.log" | head -n 1 | cut -c1-140)
             if [ -z "$ERROR" ]; then ERROR=$(grep -E 'What went wrong:|Execution failed' "$RUNNER_TEMP/gradle-build.log" | tail -n 1 | cut -c1-140); fi
             if [ -z "$ERROR" ]; then ERROR=$(tail -n 1 "$RUNNER_TEMP/gradle-build.log" | cut -c1-140); fi
             gh api -X POST "repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}" \
