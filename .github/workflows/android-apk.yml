@@ -27,11 +27,28 @@ jobs:
       - uses: android-actions/setup-android@v4
       - name: Install Android SDK platform
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
-      - name: Reuse sideload signing key
-        uses: actions/cache@v4
+      - name: Restore stable sideload signing key
+        id: signing-key
+        uses: actions/cache/restore@v4
         with:
           path: ~/.android/debug.keystore
-          key: earntime-android-debug-key-v1
+          key: earntime-android-debug-key-v2
+      - name: Ensure sideload signing key exists
+        run: |
+          mkdir -p "$HOME/.android"
+          if [ ! -s "$HOME/.android/debug.keystore" ]; then
+            keytool -genkeypair -v \
+              -keystore "$HOME/.android/debug.keystore" -storetype JKS \
+              -storepass android -keypass android -alias androiddebugkey \
+              -dname "CN=Android Debug,O=Android,C=US" \
+              -keyalg RSA -keysize 2048 -validity 10000
+          fi
+      - name: Save stable sideload signing key
+        if: steps.signing-key.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: earntime-android-debug-key-v2
       - name: Build non-debuggable APK
         env:
           GH_TOKEN: ${{ github.token }}
