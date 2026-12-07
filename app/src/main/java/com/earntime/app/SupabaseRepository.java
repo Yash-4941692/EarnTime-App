@@ -72,22 +72,20 @@ final class SupabaseRepository {
         return canonical == null ? response : canonical;
     }
 
-    void syncProfile(long totalOnMs) throws Exception {
+    void syncProductiveProfile(long productiveFocusMs) throws Exception {
         JSONObject profile = new JSONObject();
         profile.put("p_display_name", displayName());
-        profile.put("p_total_on_ms", Math.max(0L, totalOnMs));
-        call("/rest/v1/rpc/sync_earntime_profile", "POST", profile, true, false);
+        profile.put("p_productive_focus_ms", Math.max(0L, productiveFocusMs));
+        call("/rest/v1/rpc/sync_earntime_productive_profile", "POST", profile, true, false);
     }
 
     private void ensureProfile() throws Exception {
-        syncProfile(0L);
+        syncProductiveProfile(0L);
     }
 
     void signOut() {
         session.edit().clear().apply();
     }
-
-    void refreshProfileTime(long totalOnMs) throws Exception { syncProfile(totalOnMs); }
 
     JSONArray myGroups() throws Exception {
         String id = encode(userId());
@@ -127,9 +125,23 @@ final class SupabaseRepository {
     }
 
     JSONArray leaderboard(String groupId) throws Exception {
-        String path = "/rest/v1/group_members?select=user_id,profiles!inner(display_name,total_on_ms)"
-                + "&group_id=eq." + encode(groupId) + "&order=profiles.total_on_ms.desc&limit=50";
+        String path = "/rest/v1/group_members?select=user_id,profiles!inner(display_name,productive_focus_ms)"
+                + "&group_id=eq." + encode(groupId) + "&order=profiles.productive_focus_ms.desc&limit=50";
         return array(call(path, "GET", null, true, false));
+    }
+
+    JSONArray groupApps(String groupId, String userId) throws Exception {
+        String path = "/rest/v1/group_app_rules?select=app_name,package_name,category"
+                + "&group_id=eq." + encode(groupId) + "&user_id=eq." + encode(userId)
+                + "&order=category.asc,app_name.asc";
+        return array(call(path, "GET", null, true, false));
+    }
+
+    void syncGroupApps(String groupId, JSONArray apps) throws Exception {
+        JSONObject request = new JSONObject();
+        request.put("p_group_id", groupId);
+        request.put("p_apps", apps == null ? new JSONArray() : apps);
+        call("/rest/v1/rpc/sync_earntime_group_apps", "POST", request, true, false);
     }
 
     String inviteCode(String groupId) throws Exception {

@@ -5,8 +5,14 @@ create table if not exists public.profiles (
   id uuid primary key references auth.users(id) on delete cascade,
   display_name text not null default 'EarnTime member',
   total_on_ms bigint not null default 0 check (total_on_ms >= 0),
+  productive_focus_ms bigint not null default 0 check (productive_focus_ms >= 0),
   updated_at timestamptz not null default now()
 );
+
+-- Existing installations may already have profiles without the productive-time score.
+alter table public.profiles add column if not exists productive_focus_ms bigint not null default 0;
+alter table public.profiles drop constraint if exists profiles_productive_focus_ms_check;
+alter table public.profiles add constraint profiles_productive_focus_ms_check check (productive_focus_ms >= 0);
 
 -- Full, account-bound app state. The RPC below applies only snapshots with a newer
 -- state_updated_at_ms, so an offline/stale device cannot clobber newer cloud data.
@@ -36,10 +42,23 @@ create table if not exists public.group_members (
 create index if not exists group_members_user_id_idx on public.group_members(user_id);
 create index if not exists group_members_group_id_idx on public.group_members(group_id);
 
+-- Only Productive and Half-unproductive app names are shared, per group; no per-app time is stored.
+create table if not exists public.group_app_rules (
+  group_id uuid not null,
+  user_id uuid not null,
+  package_name text not null check (package_name ~ '^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$'),
+  app_name text not null check (char_length(app_name) between 1 and 160),
+  category text not null check (category in ('productive', 'half')),
+  updated_at timestamptz not null default now(),
+  primary key (group_id, user_id, package_name),
+  foreign key (group_id, user_id) references public.group_members(group_id, user_id) on delete cascade
+);
+
 alter table public.profiles enable row level security;
 alter table public.earntime_state enable row level security;
 alter table public.groups enable row level security;
 alter table public.group_members enable row level security;
+alter table public.group_app_rules enable row level security;
 
 create or replace function public.can_view_earntime_profile(p_profile_id uuid)
 returns boolean
@@ -68,7 +87,7 @@ drop policy if exists "Users update their own profile" on public.profiles;
 create policy "Users update their own profile"
   on public.profiles for update to authenticated using (id = auth.uid()) with check (id = auth.uid());
 
--- Keep leaderboard scores monotonic even when multiple devices sync out of order.
+-- Legacy total-on profile RPC retained for older app builds and their backup migration.
 create or replace function public.sync_earntime_profile(p_display_name text, p_total_on_ms bigint)
 returns jsonb
 language plpgsql
@@ -91,6 +110,30 @@ end;
 $$;
 revoke all on function public.sync_earntime_profile(text, bigint) from public;
 grant execute on function public.sync_earntime_profile(text, bigint) to authenticated;
+
+-- The competitive score is focused time, not general EarnTime-on time.
+create or replace function public.sync_earntime_productive_profile(p_display_name text, p_productive_focus_ms bigint)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare result jsonb;
+begin
+  if auth.uid() is null then raise exception 'Sign in required'; end if;
+  insert into public.profiles as current_profile(id, display_name, productive_focus_ms)
+    values (auth.uid(), coalesce(nullif(trim(p_display_name), ''), 'EarnTime member'), greatest(coalesce(p_productive_focus_ms, 0), 0))
+  on conflict (id) do update set
+    display_name = excluded.display_name,
+    productive_focus_ms = greatest(current_profile.productive_focus_ms, excluded.productive_focus_ms),
+    updated_at = now();
+  select jsonb_build_object('id', id, 'productive_focus_ms', productive_focus_ms)
+    into result from public.profiles where id = auth.uid();
+  return result;
+end;
+$$;
+revoke all on function public.sync_earntime_productive_profile(text, bigint) from public;
+grant execute on function public.sync_earntime_productive_profile(text, bigint) to authenticated;
 
 drop policy if exists "Users read their own account state" on public.earntime_state;
 create policy "Users read their own account state"
@@ -162,6 +205,43 @@ $$;
 revoke all on function public.is_earntime_group_member(uuid) from public;
 grant execute on function public.is_earntime_group_member(uuid) to authenticated;
 
+drop policy if exists "Group members can read shared app categories" on public.group_app_rules;
+create policy "Group members can read shared app categories"
+  on public.group_app_rules for select to authenticated using (public.is_earntime_group_member(group_id));
+revoke insert, update, delete on public.group_app_rules from anon, authenticated;
+grant select on public.group_app_rules to authenticated;
+
+create or replace function public.sync_earntime_group_apps(p_group_id uuid, p_apps jsonb)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare shared_count integer;
+begin
+  if auth.uid() is null then raise exception 'Sign in required'; end if;
+  if not public.is_earntime_group_member(p_group_id) then raise exception 'Join this group before sharing apps'; end if;
+  if p_apps is null or jsonb_typeof(p_apps) <> 'array' then raise exception 'Invalid shared app list'; end if;
+  shared_count := jsonb_array_length(p_apps);
+  if shared_count > 500 or octet_length(p_apps::text) > 262144 then raise exception 'Shared app list is too large'; end if;
+  if exists (
+    select 1 from jsonb_array_elements(p_apps) as entry(item)
+    where jsonb_typeof(entry.item) <> 'object'
+      or coalesce(entry.item->>'package_name', '') !~ '^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$'
+      or char_length(coalesce(entry.item->>'app_name', '')) not between 1 and 160
+      or coalesce(entry.item->>'category', '') not in ('productive', 'half')
+  ) then raise exception 'Invalid shared app entry'; end if;
+
+  delete from public.group_app_rules where group_id = p_group_id and user_id = auth.uid();
+  insert into public.group_app_rules(group_id, user_id, package_name, app_name, category)
+    select p_group_id, auth.uid(), entry.item->>'package_name', entry.item->>'app_name', entry.item->>'category'
+    from jsonb_array_elements(p_apps) as entry(item);
+  return jsonb_build_object('shared_app_count', shared_count);
+end;
+$$;
+revoke all on function public.sync_earntime_group_apps(uuid, jsonb) from public;
+grant execute on function public.sync_earntime_group_apps(uuid, jsonb) to authenticated;
+
 drop policy if exists "Public groups and own groups are visible" on public.groups;
 create policy "Public groups and own groups are visible"
   on public.groups for select to authenticated using (
@@ -205,7 +285,9 @@ $$;
 revoke all on function public.join_private_group(text) from public;
 grant execute on function public.join_private_group(text) to authenticated;
 
-grant select, insert, update on public.profiles to authenticated;
+-- Expose only identity and the productive-focus score to clients; legacy total_on_ms is private.
+revoke select, insert, update on public.profiles from anon, authenticated;
+grant select (id, display_name, productive_focus_ms) on public.profiles to authenticated;
 grant select, insert on public.groups to authenticated;
 grant select, insert on public.group_members to authenticated;
 

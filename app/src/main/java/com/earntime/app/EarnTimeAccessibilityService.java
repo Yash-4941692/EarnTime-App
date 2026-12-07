@@ -80,7 +80,7 @@ public final class EarnTimeAccessibilityService extends AccessibilityService {
                     if (store.canSyncWithAccount(userId)) {
                         cloudExecutor.execute(() -> syncAccountSnapshot(userId));
                     } else {
-                        cloudExecutor.execute(() -> { try { cloud.refreshProfileTime(0L); } catch (Exception ignored) { } });
+                        cloudExecutor.execute(() -> { try { cloud.syncProductiveProfile(0L); } catch (Exception ignored) { } });
                     }
                 }
             }
@@ -154,7 +154,7 @@ public final class EarnTimeAccessibilityService extends AccessibilityService {
             JSONObject canonical = cloud.syncAccountState(local);
             store.restoreAccountStateIfNewer(canonical);
             store.markAccountOwner(userId);
-            cloud.refreshProfileTime(store.trackingTimeMs());
+            cloud.syncProductiveProfile(store.productiveFocusTimeMs());
         } catch (Exception ignored) {
             // A temporary network/schema error keeps the local copy intact; the next interval retries.
         }

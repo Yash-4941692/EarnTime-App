@@ -3,9 +3,12 @@ package com.earntime.app;
 import android.accessibilityservice.AccessibilityServiceInfo;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
 import android.os.SystemClock;
 import android.view.accessibility.AccessibilityManager;
 
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -48,6 +51,7 @@ final class EarnTimeStore {
     private static final String TODAY_DATE = "today_date";
     private static final String TRACKING_ENABLED = "tracking_enabled";
     private static final String TRACKING_HOURS_MS = "tracking_hours_ms";
+    private static final String PRODUCTIVE_FOCUS_MS = "productive_focus_ms";
     private static final String LAST_MILESTONE_HOURS = "last_milestone_hours";
     private static final String STATE_UPDATED_AT = "state_updated_at_ms";
     private static final String ACCOUNT_META = "earntime_account_meta";
@@ -84,6 +88,10 @@ final class EarnTimeStore {
         if (!prefs.contains(RATIO_STUDY) || !prefs.contains(RATIO_BREAK)) {
             prefs.edit().putInt(RATIO_STUDY, DEFAULT_STUDY_MINUTES)
                     .putInt(RATIO_BREAK, DEFAULT_BREAK_MINUTES).apply();
+        }
+        if (!prefs.contains(PRODUCTIVE_FOCUS_MS)) {
+            // Preserve the current day's already-accounted productive study time during upgrade.
+            prefs.edit().putLong(PRODUCTIVE_FOCUS_MS, Math.max(0L, prefs.getLong(TODAY_STUDY_MS, 0L))).apply();
         }
     }
 
@@ -141,6 +149,49 @@ final class EarnTimeStore {
         return prefs.getLong(TRACKING_HOURS_MS, 0L);
     }
 
+    synchronized long productiveFocusTimeMs() {
+        checkpoint(SystemClock.elapsedRealtime());
+        return prefs.getLong(PRODUCTIVE_FOCUS_MS, 0L);
+    }
+
+    synchronized boolean sharesGroupApps(String userId) {
+        return userId != null && !userId.isEmpty()
+                && accountMeta.getBoolean("share_group_apps:" + userId, false);
+    }
+
+    synchronized void setSharesGroupApps(String userId, boolean enabled) {
+        if (userId != null && !userId.isEmpty()) {
+            accountMeta.edit().putBoolean("share_group_apps:" + userId, enabled).apply();
+        }
+    }
+
+    /** Only these explicitly categorized app names are shared with group members; no usage durations. */
+    synchronized JSONArray exportGroupShareableApps() throws JSONException {
+        JSONArray apps = new JSONArray();
+        PackageManager packageManager = context.getPackageManager();
+        for (Map.Entry<String, ?> entry : prefs.getAll().entrySet()) {
+            String key = entry.getKey();
+            if (!key.startsWith("rule:") || !(entry.getValue() instanceof String)) continue;
+            String category = (String) entry.getValue();
+            if (!PRODUCTIVE.equals(category) && !HALF.equals(category)) continue;
+            String packageName = key.substring("rule:".length());
+            if (!isPackageName(packageName) || apps.length() >= 500) continue;
+            String appName = packageName;
+            try {
+                ApplicationInfo info = packageManager.getApplicationInfo(packageName, 0);
+                CharSequence label = packageManager.getApplicationLabel(info);
+                if (label != null && !label.toString().trim().isEmpty()) appName = label.toString().trim();
+            } catch (PackageManager.NameNotFoundException ignored) { }
+            if (appName.length() > 160) appName = appName.substring(0, 160);
+            JSONObject item = new JSONObject();
+            item.put("package_name", packageName);
+            item.put("app_name", appName);
+            item.put("category", category);
+            apps.put(item);
+        }
+        return apps;
+    }
+
     /** A local-first account snapshot. Session-only foreground state is deliberately excluded. */
     synchronized JSONObject exportAccountState() throws JSONException {
         checkpoint(SystemClock.elapsedRealtime());
@@ -168,6 +219,7 @@ final class EarnTimeStore {
         long balance = clamp(state.optLong(BALANCE, 5 * 60_000L), 0L, MAX_BALANCE_MS);
         long tracked = Math.max(0L, state.optLong(TRACKING_HOURS_MS, 0L));
         long todayStudy = Math.max(0L, state.optLong(TODAY_STUDY_MS, 0L));
+        long productiveFocus = Math.max(0L, state.optLong(PRODUCTIVE_FOCUS_MS, todayStudy));
         long xp = Math.max(0L, state.optLong(XP, 0L));
         long earnRemainder = clamp(state.optLong(EARN_REMAINDER, 0L), 0L, study - 1L);
         long xpRemainder = clamp(state.optLong(XP_REMAINDER, 0L), 0L, 59_999L);
@@ -184,7 +236,8 @@ final class EarnTimeStore {
                 .putBoolean(TRACKING_ENABLED, state.optBoolean(TRACKING_ENABLED, false))
                 .putInt(RATIO_STUDY, study).putInt(RATIO_BREAK, breakMinutes)
                 .putLong(BALANCE, balance).putLong(EARN_REMAINDER, earnRemainder).putLong(XP_REMAINDER, xpRemainder)
-                .putLong(TRACKING_HOURS_MS, tracked).putLong(XP, xp).putInt(STREAK, Math.max(0, state.optInt(STREAK, 0)))
+                .putLong(TRACKING_HOURS_MS, tracked).putLong(PRODUCTIVE_FOCUS_MS, productiveFocus)
+                .putLong(XP, xp).putInt(STREAK, Math.max(0, state.optInt(STREAK, 0)))
                 .putLong(TODAY_STUDY_MS, todayStudy).putString(TODAY_DATE, cloudToday)
                 .putString(LAST_STUDY_DATE, state.optString(LAST_STUDY_DATE, ""))
                 .putInt(LAST_MILESTONE_HOURS, milestone)
@@ -222,7 +275,7 @@ final class EarnTimeStore {
                 || SETUP_COMPLETE.equals(key) || XP.equals(key) || STREAK.equals(key)
                 || LAST_STUDY_DATE.equals(key) || TODAY_STUDY_MS.equals(key) || TODAY_DATE.equals(key)
                 || TRACKING_ENABLED.equals(key) || TRACKING_HOURS_MS.equals(key)
-                || LAST_MILESTONE_HOURS.equals(key) || STATE_UPDATED_AT.equals(key) || key.startsWith("rule:");
+                || PRODUCTIVE_FOCUS_MS.equals(key) || LAST_MILESTONE_HOURS.equals(key) || STATE_UPDATED_AT.equals(key) || key.startsWith("rule:");
     }
 
     private boolean isKnownCategory(String category) {
@@ -324,6 +377,9 @@ final class EarnTimeStore {
                 || (HALF.equals(rule) && MODE_BREAK.equals(mode)));
 
         if (studying && elapsed > 0L) {
+            long productiveFocus = Math.max(0L, prefs.getLong(PRODUCTIVE_FOCUS_MS, 0L));
+            edit.putLong(PRODUCTIVE_FOCUS_MS,
+                    productiveFocus > Long.MAX_VALUE - elapsed ? Long.MAX_VALUE : productiveFocus + elapsed);
             int studyMinutes = ratioStudyMinutes();
             int breakMinutes = ratioBreakMinutes();
             long numerator = elapsed * breakMinutes + prefs.getLong(EARN_REMAINDER, 0L);
