@@ -18,8 +18,8 @@ android {
         applicationId 'com.earntime.app'
         minSdk 26
         targetSdk 35
-        versionCode 11
-        versionName '1.0.10'
+        versionCode 12
+        versionName '1.0.11'
         buildConfigField 'String', 'UPDATE_MANIFEST_URL', buildStringField('https://github.com/Yash-4941692/EarnTime-App/raw/refs/heads/arena/d7e325e1-earntime-app/handoff/update.json')
         buildConfigField 'String', 'SUPABASE_URL', buildStringField(supabaseUrl)
         buildConfigField 'String', 'SUPABASE_ANON_KEY', buildStringField(supabaseAnonKey)

@@ -25,10 +25,7 @@ import android.provider.Settings;
 import android.text.Editable;
 import android.text.InputFilter;
 import android.text.InputType;
-import android.text.SpannableString;
-import android.text.Spanned;
 import android.text.TextWatcher;
-import android.text.style.URLSpan;
 import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
@@ -1055,21 +1052,19 @@ public final class MainActivity extends Activity {
             showCloudError("The group was created, but its invite code could not be loaded. Open Groups and try Invite friends.");
             return;
         }
+        String safeCode = inviteCode.trim();
         String appLink = new Uri.Builder().scheme("earntime").authority("join")
-                .appendQueryParameter("code", inviteCode).build().toString();
+                .appendQueryParameter("code", safeCode).build().toString();
         String safeName = groupName == null ? "my group" : groupName.replace('\n', ' ').replace('\r', ' ').trim();
         if (safeName.isEmpty()) safeName = "my group";
-        String linkPrefix = "Join \"" + safeName + "\" on EarnTime:\n";
-        String plainText = linkPrefix + appLink + "\nCode: " + inviteCode;
-        SpannableString linkedText = new SpannableString(plainText);
-        linkedText.setSpan(new URLSpan(appLink), linkPrefix.length(), linkPrefix.length() + appLink.length(),
-                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        String plainText = "Join \"" + safeName + "\" on EarnTime:\n"
+                + "Tap to join:\n" + appLink + "\nInvite code: " + safeCode;
         String htmlText = "Join <b>\"" + escapeHtml(safeName) + "\"</b> on EarnTime:<br>"
                 + "<a href=\"" + escapeHtml(appLink) + "\">Tap to join</a><br>"
-                + "Code: <b>" + escapeHtml(inviteCode) + "</b>";
+                + "Invite code: <b>" + escapeHtml(safeCode) + "</b>";
         Intent share = new Intent(Intent.ACTION_SEND); share.setType("text/plain");
-        share.putExtra(Intent.EXTRA_SUBJECT, "EarnTime group invite");
-        share.putExtra(Intent.EXTRA_TEXT, linkedText);
+        // Keep EXTRA_TEXT a plain String for share targets that use getStringExtra().
+        share.putExtra(Intent.EXTRA_TEXT, plainText);
         share.putExtra(Intent.EXTRA_HTML_TEXT, htmlText);
         startActivity(Intent.createChooser(share, "Invite friends"));
     }
@@ -1888,8 +1883,8 @@ public final class MainActivity extends Activity {
     private String getVersionName() {
         try {
             String version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-            return version == null ? "1.0.10" : version;
-        } catch (PackageManager.NameNotFoundException ignored) { return "1.0.10"; }
+            return version == null ? "1.0.11" : version;
+        } catch (PackageManager.NameNotFoundException ignored) { return "1.0.11"; }
     }
 
     private Button smallStepButton(String label) {
