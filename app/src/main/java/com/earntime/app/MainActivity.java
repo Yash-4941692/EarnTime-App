@@ -18,6 +18,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -101,12 +102,18 @@ public final class MainActivity extends Activity {
     private boolean inviteJoinInFlight;
     private boolean groupAppsSyncInFlight;
     private boolean groupAppsSyncRetryRequested;
+    private boolean studyInviteCheckInFlight;
+    private boolean studyInviteDialogVisible;
+    private long lastStudyInviteCheckAt;
+    private JSONArray queuedStudyInvites = new JSONArray();
+    private int nextStudyInviteIndex;
     private String pendingInviteCode = "";
-    private String accountSyncStatus = "Sign in to back up this device's data.";
+    private String accountSyncStatus = "Sign in to share your wallet and combine focus activity across devices.";
     private long lastCloudSyncAt;
     private String currentTab = TAB_HOME;
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private TextView balanceValue;
+    private TextView walletAvailabilityValue;
     private TextView todayValue;
     private TextView streakValue;
     private TextView xpValue;
@@ -127,9 +134,10 @@ public final class MainActivity extends Activity {
     private final Runnable uiTicker = new Runnable() {
         @Override public void run() {
             updateLiveValues();
+            if (cloud != null && cloud.isSignedIn()) checkStudyInvites();
             int milestone = store == null ? 0 : store.claimNextTrackingMilestone();
             if (milestone > 0) {
-                syncAccountState(true);
+                syncSharedAccount(true);
                 if (!milestoneDialogVisible) showMilestoneCelebration(milestone);
             }
             uiHandler.postDelayed(this, 1000L);
@@ -138,7 +146,8 @@ public final class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        store = new EarnTimeStore(this);
+        if (state != null) currentTab = state.getString("current_tab", TAB_HOME);
+        store = EarnTimeStore.getInstance(this);
         cloud = new SupabaseRepository(this);
         cloudExecutor = Executors.newFixedThreadPool(4);
         GoogleSignInOptions.Builder signInBuilder = new GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN).requestEmail();
@@ -147,6 +156,11 @@ public final class MainActivity extends Activity {
         googleSignInClient = GoogleSignIn.getClient(this, signInOptions);
         render();
         handleInviteIntent(getIntent());
+    }
+
+    @Override protected void onSaveInstanceState(Bundle outState) {
+        outState.putString("current_tab", currentTab);
+        super.onSaveInstanceState(outState);
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -158,7 +172,7 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         if (store != null) render();
-        if (cloud != null && cloud.isSignedIn()) syncAccountState(false);
+        if (cloud != null && cloud.isSignedIn()) syncSharedAccount(false);
         if (!resumePendingUpdateInstall() && !autoUpdateCheckStarted) {
             autoUpdateCheckStarted = true;
             checkForAppUpdate(false);
@@ -208,7 +222,7 @@ public final class MainActivity extends Activity {
                         render();
                         Toast.makeText(this, "Signed in with Google", Toast.LENGTH_SHORT).show();
                         // Reconcile account data; a link recipient is joined as soon as sign-in completes.
-                        syncAccountState(true);
+                        syncSharedAccount(true);
                         if (!pendingInviteCode.isEmpty()) acceptPendingGroupInvite();
                         else refreshGroups();
                     });
@@ -234,7 +248,7 @@ public final class MainActivity extends Activity {
     }
 
     private void render() {
-        balanceValue = null; todayValue = null; streakValue = null; xpValue = null;
+        balanceValue = null; walletAvailabilityValue = null; todayValue = null; streakValue = null; xpValue = null;
         categoryBalanceValue = null; trackingTimeValue = null; nextMilestoneValue = null;
         balanceRing = null; dailyProgress = null; dailyProgressText = null;
         getWindow().setStatusBarColor(bg);
@@ -245,6 +259,7 @@ public final class MainActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(bg);
 
+        FrameLayout headerHost = new FrameLayout(this);
         LinearLayout header = new LinearLayout(this);
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setPadding(dp(22), dp(15), dp(22), dp(12));
@@ -265,15 +280,23 @@ public final class MainActivity extends Activity {
         statusDot.setGravity(Gravity.CENTER);
         statusDot.setContentDescription(isAccessibilityEnabled() ? "Protection enabled" : "Protection needs setup");
         header.addView(statusDot, new LinearLayout.LayoutParams(dp(32), dp(32)));
-        root.addView(header);
+        FrameLayout.LayoutParams headerLp = new FrameLayout.LayoutParams(contentColumnWidthPx(), -2,
+                Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        headerHost.addView(header, headerLp);
+        root.addView(headerHost, new LinearLayout.LayoutParams(-1, -2));
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setClipToPadding(false);
+        scroll.setVerticalScrollBarEnabled(true);
+        FrameLayout pageHost = new FrameLayout(this);
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
         page.setPadding(dp(20), dp(7), dp(20), dp(22));
-        scroll.addView(page);
+        FrameLayout.LayoutParams pageLp = new FrameLayout.LayoutParams(contentColumnWidthPx(), -2,
+                Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        pageHost.addView(page, pageLp);
+        scroll.addView(pageHost, new ScrollView.LayoutParams(-1, -2));
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
 
         if (TAB_HOME.equals(currentTab)) renderHome(page);
@@ -282,8 +305,17 @@ public final class MainActivity extends Activity {
         else if (TAB_GROUPS.equals(currentTab)) renderGroups(page);
         else renderSettings(page);
 
-        root.addView(buildBottomNavigation());
+        FrameLayout navigationHost = new FrameLayout(this);
+        FrameLayout.LayoutParams navigationLp = new FrameLayout.LayoutParams(contentColumnWidthPx(), -2,
+                Gravity.CENTER_HORIZONTAL);
+        navigationHost.addView(buildBottomNavigation(), navigationLp);
+        root.addView(navigationHost, new LinearLayout.LayoutParams(-1, -2));
         setContentView(root);
+    }
+
+    private String walletAvailabilityText() {
+        if (!store.sharedWalletActive()) return "available to spend";
+        return EarnTimeStore.formatDuration(store.deviceReservedMs()) + " reserved on this device · offline spending cap";
     }
 
     private String tabSubtitle() {
@@ -305,15 +337,18 @@ public final class MainActivity extends Activity {
         hero.setPadding(dp(20), dp(19), dp(17), dp(19));
         hero.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout left = new LinearLayout(this); left.setOrientation(LinearLayout.VERTICAL);
-        left.addView(text("BREAK-TIME WALLET", 10, Color.rgb(185, 219, 219), true));
-        balanceValue = text(EarnTimeStore.formatDuration(store.balance()), 35, white, true);
+        left.addView(text(store.sharedWalletActive() ? "SHARED BREAK-TIME WALLET" : "BREAK-TIME WALLET",
+                10, Color.rgb(185, 219, 219), true));
+        balanceValue = text(EarnTimeStore.formatDuration(store.displayBalanceMs()), 35, white, true);
         LinearLayout.LayoutParams timeLp = wrap(); timeLp.topMargin = dp(7); left.addView(balanceValue, timeLp);
-        left.addView(text("available to spend", 13, Color.rgb(190, 207, 220), false));
+        walletAvailabilityValue = text(walletAvailabilityText(), 12, Color.rgb(190, 207, 220), false);
+        walletAvailabilityValue.setMaxLines(2);
+        left.addView(walletAvailabilityValue);
         TextView ratioLine = text(store.ratioStudyMinutes() + "m study  →  " + store.ratioBreakMinutes() + "m break", 13, mint, true);
         LinearLayout.LayoutParams ratioLp = wrap(); ratioLp.topMargin = dp(15); left.addView(ratioLine, ratioLp);
         hero.addView(left, new LinearLayout.LayoutParams(0, -2, 1f));
         balanceRing = new ProgressRing(this, mint);
-        balanceRing.setValue(store.balance());
+        balanceRing.setValue(store.displayBalanceMs());
         LinearLayout.LayoutParams ringLp = new LinearLayout.LayoutParams(dp(94), dp(94));
         ringLp.leftMargin = dp(8); hero.addView(balanceRing, ringLp);
         LinearLayout.LayoutParams heroLp = match(); heroLp.bottomMargin = dp(16); page.addView(hero, heroLp);
@@ -343,7 +378,7 @@ public final class MainActivity extends Activity {
                 return;
             }
             Toast.makeText(this, turnOn ? "EarnTime is on. Your enabled time is counting." : "EarnTime paused. No tracking or blocking while off.", Toast.LENGTH_LONG).show();
-            syncAccountState(true);
+            syncSharedAccount(true);
             render();
         });
         LinearLayout.LayoutParams trackingLp = match(); trackingLp.bottomMargin = dp(12); page.addView(tracking, trackingLp);
@@ -352,7 +387,7 @@ public final class MainActivity extends Activity {
         LinearLayout hourRow = new LinearLayout(this); hourRow.setGravity(Gravity.CENTER_VERTICAL);
         hourRow.addView(text("TOTAL TIME ON", 10, muted, true));
         View hourSpacer = new View(this); hourRow.addView(hourSpacer, new LinearLayout.LayoutParams(0, 1, 1f));
-        trackingTimeValue = text(EarnTimeStore.formatDuration(store.trackingTimeMs()), 17, mint, true);
+        trackingTimeValue = text(EarnTimeStore.formatDuration(store.displayTrackingTimeMs()), 17, mint, true);
         hourRow.addView(trackingTimeValue); hoursCard.addView(hourRow);
         nextMilestoneValue = text("Next celebration: " + store.nextTrackingMilestoneHours() + " hours  ·  earn bonus time + XP", 12, white, true);
         LinearLayout.LayoutParams milestoneLp = wrap(); milestoneLp.topMargin = dp(8); hoursCard.addView(nextMilestoneValue, milestoneLp);
@@ -437,7 +472,8 @@ public final class MainActivity extends Activity {
 
         LinearLayout balanceCard = panel(); balanceCard.setOrientation(LinearLayout.HORIZONTAL);
         balanceCard.setGravity(Gravity.CENTER_VERTICAL);
-        categoryBalanceValue = text("WALLET  ·  " + EarnTimeStore.formatDuration(store.balance()), 12, mint, true);
+        categoryBalanceValue = text((store.sharedWalletActive() ? "RESERVED HERE  ·  " : "WALLET  ·  ")
+                + EarnTimeStore.formatDuration(store.balance()), 12, mint, true);
         balanceCard.addView(categoryBalanceValue, new LinearLayout.LayoutParams(0, -2, 1f));
         balanceCard.addView(text("loosening a rule costs 10m", 10, muted, false));
         LinearLayout.LayoutParams walletLp = match(); walletLp.bottomMargin = dp(12); page.addView(balanceCard, walletLp);
@@ -453,7 +489,7 @@ public final class MainActivity extends Activity {
             finish.setOnClickListener(v -> {
                 store.finishSetup();
                 Toast.makeText(this, "Setup complete. Rule loosening now costs 10 minutes.", Toast.LENGTH_LONG).show();
-                syncAccountState(true);
+                syncSharedAccount(true);
                 render();
             });
             LinearLayout.LayoutParams setupLp = match(); setupLp.bottomMargin = dp(13); page.addView(setup, setupLp);
@@ -502,11 +538,12 @@ public final class MainActivity extends Activity {
                 }
                 category.setText(categoryLabel(next));
                 category.setBackground(surfaceDrawable(categoryTint(next), 14));
-                if (categoryBalanceValue != null) categoryBalanceValue.setText("WALLET  ·  " + EarnTimeStore.formatDuration(store.balance()));
+                if (categoryBalanceValue != null) categoryBalanceValue.setText((store.sharedWalletActive() ? "RESERVED HERE  ·  " : "WALLET  ·  ")
+                        + EarnTimeStore.formatDuration(store.balance()));
                 if (store.setupComplete() && permissiveness(next) > permissiveness(old)) {
                     Toast.makeText(this, "Rule loosened · 10 minutes spent", Toast.LENGTH_SHORT).show();
                 }
-                syncAccountState(true);
+                syncSharedAccount(true);
                 syncSharedAppsToGroups();
             });
             row.addView(category);
@@ -623,7 +660,7 @@ public final class MainActivity extends Activity {
         page.addView(text("COMMUNITY", 11, mint, true));
         TextView title = text("A little focus\ngoes a long way.", 29, white, true);
         LinearLayout.LayoutParams titleLp = wrap(); titleLp.topMargin = dp(5); page.addView(title, titleLp);
-        TextView intro = text("Create a crew, share your focus apps, and compete on productive focus time.", 14, muted, false);
+        TextView intro = text("Create a crew, share opted-in app names, compare wallet time, and invite friends to study.", 14, muted, false);
         LinearLayout.LayoutParams introLp = wrap(); introLp.topMargin = dp(6); introLp.bottomMargin = dp(15); page.addView(intro, introLp);
         if (groupLoading) {
             LinearLayout loading = panel(); loading.setOrientation(LinearLayout.HORIZONTAL); loading.setGravity(Gravity.CENTER_VERTICAL);
@@ -647,7 +684,7 @@ public final class MainActivity extends Activity {
             login.setOrientation(LinearLayout.VERTICAL);
             login.addView(text("ONE ACCOUNT, ALL YOUR GROUPS", 10, mint, true));
             String loginMessage = pendingInviteCode.isEmpty()
-                    ? "Sign in with Google to back up your progress, create groups, and invite friends."
+                    ? "Sign in with Google to share one break-time wallet across devices, combine focus activity safely, create groups, and invite friends."
                     : "Sign in with Google and EarnTime will join the invited group automatically. Invite code: " + pendingInviteCode;
             TextView loginNote = text(loginMessage, 13, white, false);
             LinearLayout.LayoutParams noteLp = wrap(); noteLp.topMargin = dp(8); login.addView(loginNote, noteLp);
@@ -672,7 +709,7 @@ public final class MainActivity extends Activity {
         Button signOut = pillButton("Sign out", surfaceLight); signOut.setTextSize(10); accountTop.addView(signOut);
         signOut.setOnClickListener(v -> {
             if (accountSyncInFlight || groupAppsSyncInFlight) {
-                Toast.makeText(this, "Please wait for the account backup and group-sharing update to finish before signing out.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "Please wait for the shared-wallet sync and group-sharing update to finish before signing out.", Toast.LENGTH_LONG).show();
                 return;
             }
             cloud.signOut();
@@ -680,16 +717,20 @@ public final class MainActivity extends Activity {
             joinedGroups = new JSONArray(); discoverGroups = new JSONArray(); render();
         });
         account.addView(accountTop);
-        TextView onTime = text("Total EarnTime on  ·  " + EarnTimeStore.formatDuration(store.trackingTimeMs()), 12, mint, true);
+        boolean localDataBelongsToAccount = store.canSyncWithAccount(cloud.userId());
+        TextView onTime = text(localDataBelongsToAccount
+                ? "Total EarnTime on  ·  " + EarnTimeStore.formatDuration(store.displayTrackingTimeMs())
+                : "Device activity belongs to a different Google account", 12,
+                localDataBelongsToAccount ? mint : gold, true);
         LinearLayout.LayoutParams onLp = wrap(); onLp.topMargin = dp(7); account.addView(onTime, onLp);
         TextView backupStatus = text(accountSyncStatus, 11,
-                accountSyncStatus.startsWith("Backup pending") || accountSyncStatus.startsWith("Sync unavailable")
+                accountSyncStatus.startsWith("Sync pending") || accountSyncStatus.startsWith("Sync unavailable")
                         || accountSyncStatus.startsWith("This device") || schemaSetupRequired ? gold : muted, false);
         LinearLayout.LayoutParams backupLp = wrap(); backupLp.topMargin = dp(7); account.addView(backupStatus, backupLp);
         Button syncNow = pillButton(accountSyncInFlight ? "Syncing account…" : "Sync now", surfaceLight);
         syncNow.setEnabled(!accountSyncInFlight);
         LinearLayout.LayoutParams syncLp = wrap(); syncLp.topMargin = dp(8); account.addView(syncNow, syncLp);
-        syncNow.setOnClickListener(v -> syncAccountState(true));
+        syncNow.setOnClickListener(v -> syncSharedAccount(true));
         if (schemaSetupRequired) {
             Button openSchema = pillButton("Open Supabase setup SQL", gold);
             LinearLayout.LayoutParams schemaLp = wrap(); schemaLp.topMargin = dp(7); account.addView(openSchema, schemaLp);
@@ -753,7 +794,7 @@ public final class MainActivity extends Activity {
         TextView groupName = text(name, 16, white, true); heading.addView(groupName, new LinearLayout.LayoutParams(0, -2, 1f));
         heading.addView(text("private".equals(visibility) ? "PRIVATE" : "PUBLIC", 11, "private".equals(visibility) ? gold : mint, true));
         card.addView(heading);
-        TextView hint = text(member ? "Leaderboard ranks productive focus time" : "Public group · signed-in members can join", 13, muted, false);
+        TextView hint = text(member ? "Leaderboard ranks wallet time on the last-synced phone" : "Public group · signed-in members can join", 13, muted, false);
         LinearLayout.LayoutParams hintLp = wrap(); hintLp.topMargin = dp(4); card.addView(hint, hintLp);
         LinearLayout buttons = new LinearLayout(this);
         LinearLayout.LayoutParams buttonsLp = wrap(); buttonsLp.topMargin = dp(9); card.addView(buttons, buttonsLp);
@@ -771,6 +812,14 @@ public final class MainActivity extends Activity {
             join.setOnClickListener(v -> performCloud("Joining group…", () -> cloud.joinPublicGroup(groupId)));
         }
         if (member) {
+            Button studyInvite = pillButton("Ask a friend to study", mint);
+            studyInvite.setTextColor(Color.rgb(10, 36, 32));
+            LinearLayout.LayoutParams studyInviteLp = matchHeight(dp(46));
+            studyInviteLp.topMargin = dp(8);
+            card.addView(studyInvite, studyInviteLp);
+            studyInvite.setOnClickListener(v -> chooseStudyInviteRecipient(groupId, name));
+        }
+        if (member) {
             Button manageMembership = pillButton(owner ? "Delete group" : "Leave group",
                     owner ? Color.rgb(91, 39, 48) : surfaceLight);
             LinearLayout.LayoutParams manageLp = wrap(); manageLp.topMargin = dp(7);
@@ -780,6 +829,166 @@ public final class MainActivity extends Activity {
                 else confirmLeaveGroup(groupId, name);
             });
         }
+    }
+
+    private void chooseStudyInviteRecipient(String groupId, String groupName) {
+        if (groupLoading || cloudExecutor == null || cloudExecutor.isShutdown()) return;
+        groupLoading = true;
+        if (TAB_GROUPS.equals(currentTab)) render();
+        cloudExecutor.execute(() -> {
+            try {
+                JSONArray members = cloud.studyGroupMembers(groupId);
+                runOnUiThread(() -> {
+                    groupLoading = false;
+                    if (TAB_GROUPS.equals(currentTab)) render();
+                    ArrayList<String> memberIds = new ArrayList<>();
+                    ArrayList<String> memberNames = new ArrayList<>();
+                    for (int i = 0; i < members.length(); i++) {
+                        JSONObject member = members.optJSONObject(i);
+                        JSONObject profile = member == null ? null : member.optJSONObject("profiles");
+                        if (member == null || profile == null) continue;
+                        String id = member.optString("user_id", "");
+                        String name = profile.optString("display_name", "EarnTime friend").trim();
+                        if (id.isEmpty() || id.equals(cloud.userId())) continue;
+                        memberIds.add(id);
+                        memberNames.add(name.isEmpty() ? "EarnTime friend" : name);
+                    }
+                    if (memberIds.isEmpty()) {
+                        showGroupInfoDialog("No study partners yet", "Invite a friend to join " + groupName
+                                + " first, then you can send them an in-app study invitation.");
+                        return;
+                    }
+                    String[] labels = memberNames.toArray(new String[0]);
+                    new AlertDialog.Builder(this)
+                            .setTitle("Invite a friend to study")
+                            .setItems(labels, (dialog, which) -> confirmStudyInvite(groupId,
+                                    memberIds.get(which), memberNames.get(which), groupName))
+                            .setNegativeButton("Cancel", null)
+                            .show();
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> {
+                    groupLoading = false;
+                    if (TAB_GROUPS.equals(currentTab)) render();
+                    reportCloudError(error, "Group members could not load");
+                });
+            }
+        });
+    }
+
+    private void confirmStudyInvite(String groupId, String recipientId, String recipientName, String groupName) {
+        new AlertDialog.Builder(this)
+                .setTitle("Invite " + recipientName + "?")
+                .setMessage("Send an in-app study invitation in " + groupName + "? They will see it while EarnTime is open or the next time they open it.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Send invite", (dialog, which) -> sendStudyInvite(groupId, recipientId, recipientName))
+                .show();
+    }
+
+    private void sendStudyInvite(String groupId, String recipientId, String recipientName) {
+        if (groupLoading || cloudExecutor == null || cloudExecutor.isShutdown()) return;
+        groupLoading = true;
+        if (TAB_GROUPS.equals(currentTab)) render();
+        cloudExecutor.execute(() -> {
+            try {
+                cloud.sendStudyInvite(groupId, recipientId);
+                runOnUiThread(() -> {
+                    groupLoading = false;
+                    if (TAB_GROUPS.equals(currentTab)) render();
+                    Toast.makeText(this, "Study invite sent to " + recipientName, Toast.LENGTH_LONG).show();
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> {
+                    groupLoading = false;
+                    if (TAB_GROUPS.equals(currentTab)) render();
+                    reportCloudError(error, "Study invite could not send");
+                });
+            }
+        });
+    }
+
+    private void checkStudyInvites() {
+        if (cloud == null || !cloud.isConfigured() || !cloud.isSignedIn()
+                || cloudExecutor == null || cloudExecutor.isShutdown()
+                || studyInviteCheckInFlight || studyInviteDialogVisible || groupLoading
+                || accountSyncInFlight || milestoneDialogVisible || isFinishing()) return;
+        long now = SystemClock.elapsedRealtime();
+        if (lastStudyInviteCheckAt != 0L && now - lastStudyInviteCheckAt < 60_000L) return;
+        lastStudyInviteCheckAt = now;
+        studyInviteCheckInFlight = true;
+        cloudExecutor.execute(() -> {
+            JSONArray invitations = null;
+            try { invitations = cloud.pendingStudyInvites(); }
+            catch (Exception ignored) { }
+            JSONArray result = invitations;
+            runOnUiThread(() -> {
+                studyInviteCheckInFlight = false;
+                if (result != null && result.length() > 0 && !studyInviteDialogVisible && !isFinishing()) {
+                    queuedStudyInvites = result;
+                    nextStudyInviteIndex = 0;
+                    showNextStudyInvite();
+                }
+            });
+        });
+    }
+
+    private void showNextStudyInvite() {
+        if (studyInviteDialogVisible || isFinishing()) return;
+        if (nextStudyInviteIndex >= queuedStudyInvites.length()) {
+            queuedStudyInvites = new JSONArray();
+            nextStudyInviteIndex = 0;
+            return;
+        }
+        JSONObject invitation = queuedStudyInvites.optJSONObject(nextStudyInviteIndex);
+        if (invitation == null) {
+            nextStudyInviteIndex++;
+            showNextStudyInvite();
+            return;
+        }
+        String sender = invitation.optString("sender_name", "An EarnTime friend");
+        String group = invitation.optString("group_name", "your group");
+        String message = invitation.optString("message", "Let's study together!")
+                + "\n\n" + sender + " · " + group;
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Study with a friend?")
+                .setMessage(message)
+                .setPositiveButton("Let's study", (shown, which) -> respondToStudyInvite(invitation, true))
+                .setNegativeButton("Dismiss", (shown, which) -> respondToStudyInvite(invitation, false))
+                .create();
+        dialog.setOnCancelListener(shown -> {
+            studyInviteDialogVisible = false;
+            queuedStudyInvites = new JSONArray();
+            nextStudyInviteIndex = 0;
+        });
+        dialog.setOnDismissListener(shown -> studyInviteDialogVisible = false);
+        studyInviteDialogVisible = true;
+        dialog.show();
+    }
+
+    private void respondToStudyInvite(JSONObject invitation, boolean accept) {
+        String inviteId = invitation.optString("id", "");
+        if (inviteId.isEmpty() || cloudExecutor == null || cloudExecutor.isShutdown()) return;
+        nextStudyInviteIndex++;
+        cloudExecutor.execute(() -> {
+            String failure = "";
+            try { cloud.respondStudyInvite(inviteId, accept); }
+            catch (Exception error) { failure = conciseError(error); }
+            String errorText = failure;
+            runOnUiThread(() -> {
+                if (!errorText.isEmpty()) {
+                    queuedStudyInvites = new JSONArray();
+                    nextStudyInviteIndex = 0;
+                    showCloudError("Study invite response failed: " + errorText);
+                    return;
+                }
+                if (accept) {
+                    currentTab = TAB_HOME;
+                    render();
+                    Toast.makeText(this, "Invite accepted · open a Productive app to study together.", Toast.LENGTH_LONG).show();
+                }
+                showNextStudyInvite();
+            });
+        });
     }
 
     private void confirmLeaveGroup(String groupId, String groupName) {
@@ -1095,7 +1304,7 @@ public final class MainActivity extends Activity {
 
     private interface CloudAction { void run() throws Exception; }
 
-    private void syncAccountState(boolean force) {
+    private void syncSharedAccount(boolean force) {
         if (cloud == null || store == null || cloudExecutor == null || cloudExecutor.isShutdown()) return;
         if (!cloud.isBackendConfigured()) {
             accountSyncStatus = "Sync unavailable — " + cloud.backendConfigurationIssue();
@@ -1116,47 +1325,63 @@ public final class MainActivity extends Activity {
             accountSyncStatus = "This device's local data is linked to a different Google account. It has not been uploaded to this account.";
             if (TAB_GROUPS.equals(currentTab)) render();
             // Create/update only this account's leaderboard profile; never send the other account's local score.
-            cloudExecutor.execute(() -> { try { cloud.syncProductiveProfile(0L); } catch (Exception ignored) { } });
+            cloudExecutor.execute(() -> { try { cloud.syncProductiveProfile(); } catch (Exception ignored) { } });
+            return;
+        }
+        long initialBalanceMs = store.beginSharedWallet(userId);
+        if (initialBalanceMs < 0L) {
+            accountSyncStatus = "This device's local data is linked to a different Google account. It has not been uploaded to this account.";
+            if (TAB_GROUPS.equals(currentTab)) render();
+            cloudExecutor.execute(() -> { try { cloud.syncProductiveProfile(); } catch (Exception ignored) { } });
             return;
         }
         accountSyncInFlight = true;
-        accountSyncStatus = "Backing up your rules and progress…";
+        accountSyncStatus = "Syncing this device's progress and shared wallet…";
         if (TAB_GROUPS.equals(currentTab)) render();
+        final long walletSeed = initialBalanceMs;
         cloudExecutor.execute(() -> {
             try {
-                JSONObject localSnapshot = store.exportAccountState();
-                JSONObject canonicalSnapshot = cloud.syncAccountState(localSnapshot);
-                boolean restored = store.restoreAccountStateIfNewer(canonicalSnapshot);
-                store.markAccountOwner(userId);
-                cloud.syncProductiveProfile(store.productiveFocusTimeMs());
+                JSONObject localDeviceState = store.exportDeviceState();
+                JSONObject canonicalDeviceState = cloud.syncDeviceState(store.deviceId(), localDeviceState);
+                boolean restored = store.restoreDeviceStateIfNewer(canonicalDeviceState);
+                JSONArray activities = store.exportPendingActivityEvents();
+                JSONObject migrationState = store.walletMigrationState(userId);
+                JSONObject wallet = cloud.syncSharedWallet(store.deviceId(), walletSeed, migrationState,
+                        store.offlineAllowanceTargetMinutes() * 60_000L, activities);
+                if (!store.applySharedWalletSnapshot(userId, wallet)) {
+                    throw new IllegalStateException("This device could not apply the shared wallet response. Please retry.");
+                }
+                cloud.syncProductiveProfile();
                 runOnUiThread(() -> {
                     accountSyncInFlight = false;
                     schemaSetupRequired = false;
                     boolean retry = accountSyncRetryRequested;
                     accountSyncRetryRequested = false;
-                    accountSyncStatus = restored ? "Latest account backup restored to this device." : "Your app data is backed up to your account.";
+                    accountSyncStatus = "Shared wallet synced · " + EarnTimeStore.formatDuration(store.deviceReservedMs())
+                            + " reserved here · " + EarnTimeStore.formatDuration(store.sharedProductiveFocusTimeMs())
+                            + " combined focus across devices.";
                     if (restored || TAB_GROUPS.equals(currentTab)) render();
                     if (restored) {
-                        Toast.makeText(this, "Your account data has been restored.", Toast.LENGTH_LONG).show();
+                        Toast.makeText(this, "This device's app settings and progress were restored.", Toast.LENGTH_LONG).show();
                         syncSharedAppsToGroups();
                     }
-                    if (retry) uiHandler.postDelayed(() -> syncAccountState(true), 250L);
+                    if (retry) uiHandler.postDelayed(() -> syncSharedAccount(true), 250L);
                 });
             } catch (Exception error) {
                 String reason = conciseError(error);
                 boolean missingSchema = isDatabaseSchemaError(reason);
-                String message = missingSchema ? databaseSetupMessage("Account backup", reason)
-                        : "Account backup failed: " + reason + ". Your local data is safe; retry when the connection is available.";
+                String message = missingSchema ? databaseSetupMessage("Shared wallet and device sync", reason)
+                        : "Shared account sync failed: " + reason + ". This device can spend only its previously reserved offline allowance; retry when connected.";
                 runOnUiThread(() -> {
                     accountSyncInFlight = false;
                     schemaSetupRequired = missingSchema;
                     boolean retry = accountSyncRetryRequested;
                     accountSyncRetryRequested = false;
                     accountSyncStatus = missingSchema ? "Database setup needed — run supabase/schema.sql."
-                            : "Backup pending — " + reason;
+                            : "Sync pending — " + reason;
                     if (TAB_GROUPS.equals(currentTab)) render();
                     if (force) showCloudError(message);
-                    if (retry) uiHandler.postDelayed(() -> syncAccountState(true), 500L);
+                    if (retry) uiHandler.postDelayed(() -> syncSharedAccount(true), 500L);
                 });
             }
         });
@@ -1344,12 +1569,12 @@ public final class MainActivity extends Activity {
         title.setMaxLines(2);
         title.setLineSpacing(dp(1), 1f);
         LinearLayout.LayoutParams titleLp = match(); titleLp.topMargin = dp(10); card.addView(title, titleLp);
-        TextView subtitle = text("Ranked by productive focus time", 14, muted, false);
+        TextView subtitle = text("Ranked by wallet time on each member's last-synced phone", 14, muted, false);
         LinearLayout.LayoutParams subtitleLp = wrap(); subtitleLp.topMargin = dp(4); card.addView(subtitle, subtitleLp);
 
         LinearLayout rule = panel();
         rule.setPadding(dp(13), dp(11), dp(13), dp(11));
-        TextView ruleText = text("Scores count Productive app time and Study mode in Half-unproductive apps.",
+        TextView ruleText = text("Each score is the remaining offline reserve reported by that member's most recently synced phone. Other devices' reserves are not added.",
                 13, white, false);
         rule.addView(ruleText);
         LinearLayout.LayoutParams ruleLp = match(); ruleLp.topMargin = dp(14); ruleLp.bottomMargin = dp(12);
@@ -1398,7 +1623,7 @@ public final class MainActivity extends Activity {
             TextView name = text(memberName, 16, white, true);
             name.setSingleLine(true);
             name.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            TextView score = text(EarnTimeStore.formatDuration(profile.optLong("productive_focus_ms", 0L)),
+            TextView score = text(EarnTimeStore.formatDuration(profile.optLong("wallet_remaining_ms", 0L)),
                     14, mint, false);
             score.setSingleLine(true);
             score.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -1416,7 +1641,7 @@ public final class MainActivity extends Activity {
         if (rank == 0) {
             LinearLayout empty = panel();
             empty.addView(text("No scores yet", 17, white, true));
-            TextView emptyCopy = text("Focus on a Productive app, or choose Study mode in a Half-unproductive app, to start earning leaderboard time.",
+            TextView emptyCopy = text("Sync a wallet reserve from EarnTime to appear on this leaderboard.",
                     14, muted, false);
             LinearLayout.LayoutParams emptyLp = wrap(); emptyLp.topMargin = dp(6); empty.addView(emptyCopy, emptyLp);
             list.addView(empty, match());
@@ -1691,6 +1916,49 @@ public final class MainActivity extends Activity {
                 .replace("\"", "&quot;").replace("'", "&#39;");
     }
 
+    private void renderOfflineAllowance(LinearLayout page) {
+        LinearLayout card = panel();
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.addView(text("OFFLINE SPENDING ALLOWANCE", 10, mint, true));
+        TextView explanation = text("This device can spend only its reserved minutes while offline. The default target is 5 minutes; change it in 5-minute steps. Releasing, transferring, or topping up the reserve happens only when this device reconnects, and only from the shared wallet's unreserved time.", 12, muted, false);
+        LinearLayout.LayoutParams explanationLp = wrap(); explanationLp.topMargin = dp(7); card.addView(explanation, explanationLp);
+
+        LinearLayout controls = new LinearLayout(this);
+        controls.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams controlsLp = matchHeight(dp(48)); controlsLp.topMargin = dp(9); card.addView(controls, controlsLp);
+        TextView label = text("TARGET", 10, muted, true);
+        controls.addView(label, new LinearLayout.LayoutParams(0, -2, 1f));
+        Button minus = smallStepButton("−");
+        controls.addView(minus, new LinearLayout.LayoutParams(dp(40), dp(38)));
+        TextView value = text(store.offlineAllowanceTargetMinutes() + " min", 14, white, true);
+        value.setGravity(Gravity.CENTER);
+        controls.addView(value, new LinearLayout.LayoutParams(dp(82), -2));
+        Button plus = smallStepButton("+");
+        controls.addView(plus, new LinearLayout.LayoutParams(dp(40), dp(38)));
+        minus.setContentDescription("Reduce offline reserve by five minutes");
+        plus.setContentDescription("Increase offline reserve by five minutes");
+        minus.setOnClickListener(v -> {
+            int next = Math.max(0, store.offlineAllowanceTargetMinutes() - 5);
+            store.setOfflineAllowanceTargetMinutes(next);
+            value.setText(next + " min");
+        });
+        plus.setOnClickListener(v -> {
+            int next = Math.min(120, store.offlineAllowanceTargetMinutes() + 5);
+            store.setOfflineAllowanceTargetMinutes(next);
+            value.setText(next + " min");
+        });
+
+        TextView reserve = text("Currently reserved here  ·  " + EarnTimeStore.formatDuration(store.deviceReservedMs()), 12,
+                store.sharedWalletActive() ? mint : gold, true);
+        LinearLayout.LayoutParams reserveLp = wrap(); reserveLp.topMargin = dp(6); card.addView(reserve, reserveLp);
+        Button sync = pillButton(cloud != null && cloud.isSignedIn()
+                ? "Sync & update this reserve" : "Sign in to reserve shared time", surfaceLight);
+        LinearLayout.LayoutParams syncLp = wrap(); syncLp.topMargin = dp(9); card.addView(sync, syncLp);
+        sync.setEnabled(cloud != null && cloud.isConfigured() && cloud.isSignedIn());
+        sync.setOnClickListener(v -> syncSharedAccount(true));
+        LinearLayout.LayoutParams cardLp = match(); cardLp.bottomMargin = dp(14); page.addView(card, cardLp);
+    }
+
     private void renderSettings(LinearLayout page) {
         page.addView(text("PERSONALIZE", 11, mint, true));
         TextView title = text("Your rules.\nYour rhythm.", 29, white, true);
@@ -1719,6 +1987,7 @@ public final class MainActivity extends Activity {
         saveRatioButton.setOnClickListener(v -> saveRatio());
         LinearLayout.LayoutParams ratioCardLp = match(); ratioCardLp.bottomMargin = dp(14); page.addView(ratioCard, ratioCardLp);
         updateRatioPreview();
+        renderOfflineAllowance(page);
 
         LinearLayout access = panel();
         LinearLayout.LayoutParams accessLp = match(); accessLp.bottomMargin = dp(13); page.addView(access, accessLp);
@@ -1737,7 +2006,7 @@ public final class MainActivity extends Activity {
         LinearLayout policy = panel();
         LinearLayout.LayoutParams policyLp = match(); policyLp.bottomMargin = dp(15); page.addView(policy, policyLp);
         policy.addView(text("PRIVACY & PROTECTION", 10, muted, true));
-        TextView privacy = text("Without sign-in, your rules, balance, earning ratio and progress stay on this device. If you choose Google sign-in, EarnTime backs up rules, break balance, ratio, study progress, streaks, milestones and enabled hours to your configured Supabase account, alongside your group memberships and productive focus score. If you opt in under Groups, members can see app names marked Productive or Half-unproductive; per-app time, Unproductive apps, screen content, and Accessibility labels are never shared. Android permissions are not copied to a new install and must be granted again.", 12, muted, false);
+        TextView privacy = text("Without sign-in, your rules, balance, earning ratio and progress stay on this device. If you choose Google sign-in, EarnTime keeps one shared break-time wallet and combines idempotent focus activity in your configured Supabase account. Each device reserves its own offline spending allowance; an allowance changes or transfers only when that device reconnects. This device's rules, ratio and progress are backed up separately so one device cannot overwrite another device's activity or wallet. If you opt in under Groups, members can see app names marked Productive or Half-unproductive; per-app time, Unproductive apps, screen content, and Accessibility labels are never shared. Android permissions are not copied to a new install and must be granted again.", 12, muted, false);
         LinearLayout.LayoutParams privacyLp = wrap(); privacyLp.topMargin = dp(7); policy.addView(privacy, privacyLp);
 
         LinearLayout updates = panel();
@@ -1813,7 +2082,7 @@ public final class MainActivity extends Activity {
         }
         if (result == EarnTimeStore.RATIO_UNCHANGED) return;
         Toast.makeText(this, "Earn ratio updated", Toast.LENGTH_SHORT).show();
-        syncAccountState(true);
+        syncSharedAccount(true);
         render();
     }
 
@@ -1923,11 +2192,12 @@ public final class MainActivity extends Activity {
 
     private void updateLiveValues() {
         if (store == null) return;
-        String balance = EarnTimeStore.formatDuration(store.balance());
+        String balance = EarnTimeStore.formatDuration(store.displayBalanceMs());
         if (balanceValue != null) balanceValue.setText(balance);
-        if (balanceRing != null) balanceRing.setValue(store.balance());
+        if (walletAvailabilityValue != null) walletAvailabilityValue.setText(walletAvailabilityText());
+        if (balanceRing != null) balanceRing.setValue(store.displayBalanceMs());
         if (categoryBalanceValue != null) categoryBalanceValue.setText("WALLET  ·  " + balance);
-        if (trackingTimeValue != null) trackingTimeValue.setText(EarnTimeStore.formatDuration(store.trackingTimeMs()));
+        if (trackingTimeValue != null) trackingTimeValue.setText(EarnTimeStore.formatDuration(store.displayTrackingTimeMs()));
         if (nextMilestoneValue != null) {
             int next = store.nextTrackingMilestoneHours();
             nextMilestoneValue.setText(next == 0 ? "All celebrations unlocked — amazing work!"
@@ -1942,7 +2212,7 @@ public final class MainActivity extends Activity {
         }
         if (dailyProgress != null) dailyProgress.setFraction(Math.min(1f, store.todayStudyMs() / (60f * 60_000f)));
         if (dailyProgressText != null) dailyProgressText.setText(goalText());
-        if (cloud != null && cloud.isConfigured() && cloud.isSignedIn()) syncAccountState(false);
+        if (cloud != null && cloud.isConfigured() && cloud.isSignedIn()) syncSharedAccount(false);
     }
 
     private LinearLayout buildBottomNavigation() {
@@ -2036,7 +2306,7 @@ public final class MainActivity extends Activity {
     private void showAccessDisclosure() {
         new AlertDialog.Builder(this)
                 .setTitle("Why EarnTime needs Accessibility")
-                .setMessage("EarnTime needs this user-granted Accessibility service to identify the foreground app and show focus overlays. The timer will not count or block until you enable this access and turn EarnTime tracking on. In YouTube only, it checks accessibility labels and view IDs to recognize Home and guide you to Search. EarnTime does not collect passwords, capture screenshots, save page text, or send screen content off this device. If you choose Google sign-in, your app rules, break balance, earning ratio, study progress, enabled hours, and group data are backed up to your configured Supabase project so they can be restored after reinstall. Android displays a system permission warning for Accessibility, and Play Protect may separately warn about sideloaded apps. EarnTime cannot bypass Play Protect; do not disable it globally.")
+                .setMessage("EarnTime needs this user-granted Accessibility service to identify the foreground app and show focus overlays. The timer will not count or block until you enable this access and turn EarnTime tracking on. In YouTube only, it checks accessibility labels and view IDs to recognize Home and guide you to Search. EarnTime does not collect passwords, capture screenshots, save page text, or send screen content off this device. If you choose Google sign-in, your shared break-time wallet and idempotent focus activity sync to your configured Supabase project; this device's rules and progress are stored separately, and its reserved offline allowance transfers only when it reconnects. Android displays a system permission warning for Accessibility, and Play Protect may separately warn about sideloaded apps. EarnTime cannot bypass Play Protect; do not disable it globally.")
                 .setPositiveButton("Continue to Android Settings", (dialog, which) ->
                         startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)))
                 .setNegativeButton("Cancel", null)
@@ -2052,8 +2322,8 @@ public final class MainActivity extends Activity {
     private String getVersionName() {
         try {
             String version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-            return version == null ? "1.0.13" : version;
-        } catch (PackageManager.NameNotFoundException ignored) { return "1.0.13"; }
+            return version == null ? "1.0.14" : version;
+        } catch (PackageManager.NameNotFoundException ignored) { return "1.0.14"; }
     }
 
     private Button smallStepButton(String label) {
@@ -2098,6 +2368,15 @@ public final class MainActivity extends Activity {
     private LinearLayout.LayoutParams match() { return new LinearLayout.LayoutParams(-1, -2); }
     private LinearLayout.LayoutParams wrap() { return new LinearLayout.LayoutParams(-2, -2); }
     private LinearLayout.LayoutParams matchHeight(int height) { return new LinearLayout.LayoutParams(-1, height); }
+    private int contentColumnWidthPx() {
+        int widthPx = getResources().getDisplayMetrics().widthPixels;
+        if (Build.VERSION.SDK_INT >= 30) {
+            try { widthPx = getWindowManager().getCurrentWindowMetrics().getBounds().width(); }
+            catch (Exception ignored) { }
+        }
+        return Math.max(dp(1), Math.min(widthPx, dp(760)));
+    }
+
     private int dp(int value) { return (int) (value * getResources().getDisplayMetrics().density + 0.5f); }
 
     /** Crisp vector-drawn bottom-bar icons avoid missing-glyph boxes on devices with limited symbol fonts. */

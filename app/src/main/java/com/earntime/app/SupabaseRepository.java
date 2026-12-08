@@ -61,26 +61,41 @@ final class SupabaseRepository {
         return user;
     }
 
-    /** Atomically stores a full account snapshot without allowing an older device to replace a newer one. */
-    JSONObject syncAccountState(JSONObject state) throws Exception {
-        if (state == null) throw new IllegalArgumentException("Account state is empty.");
+    /** Stores non-wallet settings and progress in a device-scoped row, never a shared account snapshot. */
+    JSONObject syncDeviceState(String deviceId, JSONObject state) throws Exception {
+        if (state == null) throw new IllegalArgumentException("Device state is empty.");
         JSONObject request = new JSONObject();
+        request.put("p_device_id", deviceId);
         request.put("p_state", state);
         request.put("p_state_updated_at_ms", Math.max(0L, state.optLong("state_updated_at_ms", 0L)));
-        JSONObject response = call("/rest/v1/rpc/sync_earntime_state", "POST", request, true, false);
+        JSONObject response = call("/rest/v1/rpc/sync_earntime_device_state", "POST", request, true, false);
         JSONObject canonical = response.optJSONObject("state");
         return canonical == null ? response : canonical;
     }
 
-    void syncProductiveProfile(long productiveFocusMs) throws Exception {
+    /** Applies idempotent per-device activity and transactional wallet changes on the server. */
+    JSONObject syncSharedWallet(String deviceId, long initialBalanceMs, JSONObject migrationState,
+                                long allowanceTargetMs, JSONArray events) throws Exception {
+        JSONObject request = new JSONObject();
+        request.put("p_device_id", deviceId);
+        request.put("p_initial_balance_ms", Math.max(0L, initialBalanceMs));
+        JSONObject migration = migrationState == null ? new JSONObject() : migrationState;
+        request.put("p_initial_productive_focus_ms", Math.max(0L, migration.optLong("productive_focus_ms", 0L)));
+        request.put("p_initial_tracking_ms", Math.max(0L, migration.optLong("tracking_hours_ms", 0L)));
+        request.put("p_initial_milestone_hours", Math.max(0, migration.optInt("last_milestone_hours", 0)));
+        request.put("p_allowance_target_ms", Math.max(0L, allowanceTargetMs));
+        request.put("p_events", events == null ? new JSONArray() : events);
+        return call("/rest/v1/rpc/sync_earntime_shared_wallet", "POST", request, true, false);
+    }
+
+    void syncProductiveProfile() throws Exception {
         JSONObject profile = new JSONObject();
         profile.put("p_display_name", displayName());
-        profile.put("p_productive_focus_ms", Math.max(0L, productiveFocusMs));
         call("/rest/v1/rpc/sync_earntime_productive_profile", "POST", profile, true, false);
     }
 
     private void ensureProfile() throws Exception {
-        syncProductiveProfile(0L);
+        syncProductiveProfile();
     }
 
     void signOut() {
@@ -135,10 +150,35 @@ final class SupabaseRepository {
     }
 
     JSONArray leaderboard(String groupId) throws Exception {
-        String path = "/rest/v1/group_members?select=user_id,profiles!inner(display_name,productive_focus_ms)"
+        String path = "/rest/v1/group_members?select=user_id,profiles!inner(display_name,wallet_remaining_ms)"
                 + "&group_id=eq." + encode(groupId)
-                + "&order=profiles(productive_focus_ms).desc&limit=50";
+                + "&order=profiles(wallet_remaining_ms).desc&limit=50";
         return array(call(path, "GET", null, true, false));
+    }
+
+    JSONArray studyGroupMembers(String groupId) throws Exception {
+        String path = "/rest/v1/group_members?select=user_id,profiles!inner(display_name)"
+                + "&group_id=eq." + encode(groupId)
+                + "&user_id=neq." + encode(userId()) + "&order=joined_at.asc";
+        return array(call(path, "GET", null, true, false));
+    }
+
+    JSONObject sendStudyInvite(String groupId, String recipientId) throws Exception {
+        JSONObject request = new JSONObject();
+        request.put("p_group_id", groupId);
+        request.put("p_recipient_id", recipientId);
+        return call("/rest/v1/rpc/send_earntime_study_invite", "POST", request, true, false);
+    }
+
+    JSONArray pendingStudyInvites() throws Exception {
+        return array(call("/rest/v1/rpc/list_earntime_study_invites", "POST", new JSONObject(), true, false));
+    }
+
+    void respondStudyInvite(String inviteId, boolean accept) throws Exception {
+        JSONObject request = new JSONObject();
+        request.put("p_invite_id", inviteId);
+        request.put("p_accept", accept);
+        call("/rest/v1/rpc/respond_earntime_study_invite", "POST", request, true, false);
     }
 
     JSONArray groupApps(String groupId, String userId) throws Exception {

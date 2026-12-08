@@ -8,6 +8,7 @@ import android.content.IntentFilter;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
@@ -19,7 +20,9 @@ import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import org.json.JSONObject;
@@ -36,6 +39,20 @@ public final class EarnTimeAccessibilityService extends AccessibilityService {
     private static final String OVERLAY_MODE = "mode";
     private static final String OVERLAY_TIME = "time";
     private static final String OVERLAY_HOME = "home";
+    private static final String[] ZERO_TIME_QUOTES = {
+            "Small progress is still progress.",
+            "Begin again. A reset is progress, too.",
+            "Your future self is cheering for your next good choice.",
+            "One focused minute is a strong place to start.",
+            "You can do hard things, one step at a time.",
+            "A calm restart can change the whole day.",
+            "Choose the next good step; it does not have to be perfect.",
+            "Focus is a practice. Take a breath and come back to it.",
+            "Little by little, a little becomes a lot.",
+            "Your goals are worth one more try.",
+            "A pause is not a setback. It is a chance to reset.",
+            "Give your attention to what matters next."
+    };
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private EarnTimeStore store;
@@ -49,12 +66,13 @@ public final class EarnTimeAccessibilityService extends AccessibilityService {
     private boolean searchTransition;
     private boolean screenReceiverRegistered;
     private final Map<String, String> halfModesThisVisit = new HashMap<>();
-    private final Map<String, Runnable> pendingHalfModeResets = new HashMap<>();
+    private String transientReturnPackage = "";
 
     private final BroadcastReceiver screenReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
-                scheduleHalfModeReset(foreground);
+                halfModesThisVisit.clear();
+                transientReturnPackage = "";
                 foreground = "";
                 removeBlocker();
                 if (store != null) store.clearActive(SystemClock.elapsedRealtime());
@@ -78,9 +96,9 @@ public final class EarnTimeAccessibilityService extends AccessibilityService {
                     lastCloudSyncAt = now;
                     String userId = cloud.userId();
                     if (store.canSyncWithAccount(userId)) {
-                        cloudExecutor.execute(() -> syncAccountSnapshot(userId));
+                        cloudExecutor.execute(() -> syncSharedAccountState(userId));
                     } else {
-                        cloudExecutor.execute(() -> { try { cloud.syncProductiveProfile(0L); } catch (Exception ignored) { } });
+                        cloudExecutor.execute(() -> { try { cloud.syncProductiveProfile(); } catch (Exception ignored) { } });
                     }
                 }
             }
@@ -90,7 +108,7 @@ public final class EarnTimeAccessibilityService extends AccessibilityService {
 
     @Override public void onServiceConnected() {
         super.onServiceConnected();
-        store = new EarnTimeStore(this);
+        store = EarnTimeStore.getInstance(this);
         cloud = new SupabaseRepository(this);
         cloudExecutor = Executors.newSingleThreadExecutor();
         store.resetActiveAfterRestart(SystemClock.elapsedRealtime());
@@ -108,25 +126,45 @@ public final class EarnTimeAccessibilityService extends AccessibilityService {
         if (packageName.equals(getPackageName())) {
             // Our own accessibility overlay can emit window events. Do not mistake it for foreground navigation.
             if (blocker != null) return;
-            scheduleHalfModeReset(foreground);
+            halfModesThisVisit.clear();
+            transientReturnPackage = "";
             foreground = "";
             store.clearActive(SystemClock.elapsedRealtime());
             return;
         }
         if (!store.trackingActive()) {
+            halfModesThisVisit.clear();
+            transientReturnPackage = "";
             foreground = packageName;
             store.clearActive(SystemClock.elapsedRealtime());
             removeBlocker();
             return;
         }
         if (!packageName.equals(foreground)) {
-            if (!isTransientSystemUi(packageName)) scheduleHalfModeReset(foreground);
-            Runnable reset = pendingHalfModeResets.remove(packageName);
-            if (reset != null) handler.removeCallbacks(reset);
+            boolean transientUi = isTransientSystemUi(packageName);
+            boolean restorePreviousHalfMode = false;
+            if (transientUi) {
+                if (!foreground.isEmpty() && !isTransientSystemUi(foreground)
+                        && EarnTimeStore.HALF.equals(store.category(foreground))) {
+                    transientReturnPackage = foreground;
+                }
+            } else {
+                restorePreviousHalfMode = !transientReturnPackage.isEmpty()
+                        && packageName.equals(transientReturnPackage);
+                if (!restorePreviousHalfMode) {
+                    // A normal app switch ends the current Half-unproductive session, even on a quick return.
+                    halfModesThisVisit.clear();
+                } else {
+                    String remembered = halfModesThisVisit.get(packageName);
+                    halfModesThisVisit.clear();
+                    if (remembered != null) halfModesThisVisit.put(packageName, remembered);
+                }
+                transientReturnPackage = "";
+            }
             foreground = packageName;
             long now = SystemClock.elapsedRealtime();
             store.setActivePackage(packageName, now);
-            if (EarnTimeStore.HALF.equals(store.category(packageName))) {
+            if (restorePreviousHalfMode && EarnTimeStore.HALF.equals(store.category(packageName))) {
                 String remembered = halfModesThisVisit.get(packageName);
                 if (remembered != null) store.setActiveMode(remembered, now);
             }
@@ -148,15 +186,22 @@ public final class EarnTimeAccessibilityService extends AccessibilityService {
         super.onDestroy();
     }
 
-    private void syncAccountSnapshot(String userId) {
+    private void syncSharedAccountState(String userId) {
         try {
-            JSONObject local = store.exportAccountState();
-            JSONObject canonical = cloud.syncAccountState(local);
-            store.restoreAccountStateIfNewer(canonical);
-            store.markAccountOwner(userId);
-            cloud.syncProductiveProfile(store.productiveFocusTimeMs());
+            long initialBalanceMs = store.beginSharedWallet(userId);
+            if (initialBalanceMs < 0L) return;
+            JSONObject local = store.exportDeviceState();
+            JSONObject canonical = cloud.syncDeviceState(store.deviceId(), local);
+            store.restoreDeviceStateIfNewer(canonical);
+            JSONObject wallet = cloud.syncSharedWallet(store.deviceId(), initialBalanceMs,
+                    store.walletMigrationState(userId), store.offlineAllowanceTargetMinutes() * 60_000L,
+                    store.exportPendingActivityEvents());
+            if (!store.applySharedWalletSnapshot(userId, wallet)) {
+                throw new IllegalStateException("This device could not apply the shared wallet response.");
+            }
+            cloud.syncProductiveProfile();
         } catch (Exception ignored) {
-            // A temporary network/schema error keeps the local copy intact; the next interval retries.
+            // The next connection/sync retries; spending remains limited to this device's reserved balance.
         }
     }
 
@@ -167,20 +212,6 @@ public final class EarnTimeAccessibilityService extends AccessibilityService {
         String defaultIme = Settings.Secure.getString(getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD);
         if (defaultIme != null && defaultIme.startsWith(packageName + "/")) return true;
         return getPackageManager().getLaunchIntentForPackage(packageName) == null;
-    }
-
-    /** Keep a Half-unproductive choice through keyboard/system UI interruptions; reset after leaving for 2 minutes. */
-    private void scheduleHalfModeReset(String packageName) {
-        if (packageName == null || packageName.isEmpty()
-                || !EarnTimeStore.HALF.equals(store.category(packageName))) return;
-        Runnable old = pendingHalfModeResets.remove(packageName);
-        if (old != null) handler.removeCallbacks(old);
-        Runnable reset = () -> {
-            if (!packageName.equals(foreground)) halfModesThisVisit.remove(packageName);
-            pendingHalfModeResets.remove(packageName);
-        };
-        pendingHalfModeResets.put(packageName, reset);
-        handler.postDelayed(reset, 2 * 60_000L);
     }
 
     private void updateBlocker() {
@@ -230,9 +261,10 @@ public final class EarnTimeAccessibilityService extends AccessibilityService {
     }
 
     private void showModeChooser() {
-        showOverlay(OVERLAY_MODE, "Choose your mode", "This app is half-unproductive. Choose how this session counts.",
-                "Study mode", () -> chooseHalfMode(EarnTimeStore.MODE_STUDY),
-                "Break mode", () -> chooseHalfMode(EarnTimeStore.MODE_BREAK));
+        showOverlay(OVERLAY_MODE, "How will you use this app?",
+                "Choose Productive for Study or Unproductive for a Break. EarnTime will ask again when you reopen this app.",
+                "Productive · Study mode", () -> chooseHalfMode(EarnTimeStore.MODE_STUDY),
+                "Unproductive · Break mode", () -> chooseHalfMode(EarnTimeStore.MODE_BREAK));
     }
 
     private void chooseHalfMode(String mode) {
@@ -246,24 +278,152 @@ public final class EarnTimeAccessibilityService extends AccessibilityService {
     private void showTimeBlocker() {
         boolean halfBreak = EarnTimeStore.HALF.equals(store.category(foreground))
                 && EarnTimeStore.MODE_BREAK.equals(store.activeMode());
+        if (store.balance() <= 0L) {
+            showZeroTimeQuoteBlocker(halfBreak);
+            return;
+        }
         showOverlay(OVERLAY_TIME, "Your screen time is up", "Study in a productive app to earn more time. Unproductive apps stay blocked until you earn it.",
-                "Open EarnTime", () -> {
-                    removeBlocker();
-                    scheduleHalfModeReset(foreground);
-                    foreground = "";
-                    store.clearActive(SystemClock.elapsedRealtime());
-                    try {
-                        Intent intent = new Intent(this, MainActivity.class);
-                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-                        startActivity(intent);
-                    } catch (Exception ignored) { }
-                }, halfBreak ? "Switch to Study Mode" : null, halfBreak ? () -> {
-                    removeBlocker();
-                    halfModesThisVisit.put(foreground, EarnTimeStore.MODE_STUDY);
-                    store.setActivePackage(foreground, SystemClock.elapsedRealtime());
-                    store.setActiveMode(EarnTimeStore.MODE_STUDY, SystemClock.elapsedRealtime());
-                    updateBlocker();
-                } : null);
+                "Open EarnTime", this::openEarnTimeFromBlocker,
+                halfBreak ? "Switch to Study Mode" : null, halfBreak ? this::switchHalfAppToStudy : null);
+    }
+
+    private void showZeroTimeQuoteBlocker(boolean halfBreak) {
+        removeBlocker();
+        store.pauseActive(SystemClock.elapsedRealtime());
+
+        FrameLayout scrim = new FrameLayout(this);
+        scrim.setBackgroundColor(Color.argb(238, 6, 12, 23));
+        scrim.setPadding(dp(22), dp(24), dp(22), dp(24));
+        scrim.setClickable(true);
+        scrim.setFocusable(true);
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        card.setPadding(dp(24), dp(27), dp(24), dp(24));
+        GradientDrawable cardBackground = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{Color.rgb(30, 65, 69), Color.rgb(19, 31, 51)});
+        cardBackground.setCornerRadius(dp(28));
+        cardBackground.setStroke(dp(1), Color.rgb(73, 132, 124));
+        card.setBackground(cardBackground);
+
+        TextView icon = new TextView(this);
+        icon.setText("🌱");
+        icon.setTextSize(38);
+        icon.setGravity(Gravity.CENTER);
+        card.addView(icon, new LinearLayout.LayoutParams(-1, -2));
+
+        TextView eyebrow = new TextView(this);
+        eyebrow.setText("A MOMENT FOR YOU");
+        eyebrow.setTextColor(Color.rgb(140, 236, 202));
+        eyebrow.setTextSize(11);
+        eyebrow.setTypeface(null, Typeface.BOLD);
+        eyebrow.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams eyebrowLp = new LinearLayout.LayoutParams(-1, -2);
+        eyebrowLp.topMargin = dp(12);
+        card.addView(eyebrow, eyebrowLp);
+
+        TextView title = new TextView(this);
+        title.setText("Time for a fresh start");
+        title.setTextColor(Color.WHITE);
+        title.setTextSize(25);
+        title.setTypeface(null, Typeface.BOLD);
+        title.setGravity(Gravity.CENTER);
+        title.setPadding(0, dp(8), 0, dp(5));
+        card.addView(title, new LinearLayout.LayoutParams(-1, -2));
+
+        TextView detail = new TextView(this);
+        detail.setText("There is no spendable break time on this phone right now. Take a breath, then earn more in a Productive app.");
+        detail.setTextColor(Color.rgb(190, 205, 220));
+        detail.setTextSize(15);
+        detail.setGravity(Gravity.CENTER);
+        detail.setLineSpacing(dp(3), 1f);
+        LinearLayout.LayoutParams detailLp = new LinearLayout.LayoutParams(-1, -2);
+        detailLp.topMargin = dp(3);
+        detailLp.bottomMargin = dp(17);
+        card.addView(detail, detailLp);
+
+        LinearLayout quotePanel = new LinearLayout(this);
+        quotePanel.setOrientation(LinearLayout.VERTICAL);
+        quotePanel.setGravity(Gravity.CENTER);
+        quotePanel.setPadding(dp(18), dp(20), dp(18), dp(20));
+        GradientDrawable quoteBackground = new GradientDrawable();
+        quoteBackground.setColor(Color.rgb(13, 25, 41));
+        quoteBackground.setCornerRadius(dp(20));
+        quoteBackground.setStroke(dp(1), Color.rgb(51, 82, 94));
+        quotePanel.setBackground(quoteBackground);
+
+        int quoteIndex = java.util.concurrent.ThreadLocalRandom.current().nextInt(ZERO_TIME_QUOTES.length);
+        TextView quote = new TextView(this);
+        quote.setText("“" + ZERO_TIME_QUOTES[quoteIndex] + "”");
+        quote.setTextColor(Color.rgb(245, 248, 255));
+        quote.setTextSize(20);
+        quote.setTypeface(Typeface.create("sans-serif-medium", Typeface.ITALIC));
+        quote.setGravity(Gravity.CENTER);
+        quote.setLineSpacing(dp(4), 1f);
+        quotePanel.addView(quote, new LinearLayout.LayoutParams(-1, -2));
+        TextView quoteCredit = new TextView(this);
+        quoteCredit.setText("— A little encouragement from EarnTime");
+        quoteCredit.setTextColor(Color.rgb(130, 207, 187));
+        quoteCredit.setTextSize(11);
+        quoteCredit.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams creditLp = new LinearLayout.LayoutParams(-1, -2);
+        creditLp.topMargin = dp(13);
+        quotePanel.addView(quoteCredit, creditLp);
+        card.addView(quotePanel, new LinearLayout.LayoutParams(-1, -2));
+
+        Button openEarnTime = createButton("Open EarnTime");
+        LinearLayout.LayoutParams openLp = new LinearLayout.LayoutParams(-1, dp(50));
+        openLp.topMargin = dp(19);
+        card.addView(openEarnTime, openLp);
+        openEarnTime.setOnClickListener(v -> openEarnTimeFromBlocker());
+
+        if (halfBreak) {
+            Button study = createButton("Switch to Study Mode");
+            study.setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.rgb(126, 174, 255)));
+            LinearLayout.LayoutParams studyLp = new LinearLayout.LayoutParams(-1, dp(50));
+            studyLp.topMargin = dp(8);
+            card.addView(study, studyLp);
+            study.setOnClickListener(v -> switchHalfAppToStudy());
+        }
+
+        int screenWidth = getResources().getDisplayMetrics().widthPixels;
+        int cardWidth = Math.min(dp(480), Math.max(dp(240), screenWidth - dp(44)));
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setClipToPadding(false);
+        scroll.addView(card, new ScrollView.LayoutParams(-1, -2));
+        scrim.addView(scroll, new FrameLayout.LayoutParams(cardWidth, -1, Gravity.CENTER));
+        blocker = scrim;
+        overlayKind = OVERLAY_TIME;
+        WindowManager.LayoutParams params = new WindowManager.LayoutParams(
+                -1, -1, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN, PixelFormat.TRANSLUCENT);
+        params.gravity = Gravity.TOP | Gravity.START;
+        try { windowManager.addView(blocker, params); }
+        catch (Exception e) { blocker = null; overlayKind = OVERLAY_NONE; }
+    }
+
+    private void openEarnTimeFromBlocker() {
+        removeBlocker();
+        halfModesThisVisit.clear();
+        transientReturnPackage = "";
+        foreground = "";
+        store.clearActive(SystemClock.elapsedRealtime());
+        try {
+            Intent intent = new Intent(this, MainActivity.class);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            startActivity(intent);
+        } catch (Exception ignored) { }
+    }
+
+    private void switchHalfAppToStudy() {
+        removeBlocker();
+        halfModesThisVisit.put(foreground, EarnTimeStore.MODE_STUDY);
+        store.setActivePackage(foreground, SystemClock.elapsedRealtime());
+        store.setActiveMode(EarnTimeStore.MODE_STUDY, SystemClock.elapsedRealtime());
+        updateBlocker();
     }
 
     private void showHomepageBlocker() {
