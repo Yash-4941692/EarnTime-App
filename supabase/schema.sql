@@ -1,5 +1,5 @@
 -- REQUIRED INSTALL: run this entire file, in order, in Supabase Dashboard > SQL Editor.
--- It creates the shared wallet ledger, per-device activity/state sync, reserve-ranked groups, and in-app study invites.
+-- It creates the shared wallet ledger, per-device activity/state sync, reserve-ranked groups, and study invites with private Android push-token registration.
 -- Safe to re-run after partial or previous installs.
 create extension if not exists pgcrypto;
 
@@ -154,7 +154,7 @@ create index if not exists group_members_group_id_idx on public.group_members(gr
 create table if not exists public.group_app_rules (
   group_id uuid not null,
   user_id uuid not null,
-  package_name text not null check (package_name ~ '^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$'),
+  package_name text not null check (package_name ~ '^[A-Za-z0-9_]+([.][A-Za-z0-9_]+)+$'),
   app_name text not null check (char_length(app_name) between 1 and 160),
   category text not null check (category in ('productive', 'half')),
   updated_at timestamptz not null default now(),
@@ -181,6 +181,18 @@ create unique index if not exists earntime_study_invites_pending_unique_idx
 create index if not exists earntime_study_invites_recipient_idx
   on public.earntime_study_invites(recipient_id, created_at desc) where status = 'pending';
 
+-- FCM tokens are private device credentials. Clients can only register/unregister their own rows via RPC.
+create table if not exists public.earntime_study_push_devices (
+  user_id uuid not null references auth.users(id) on delete cascade,
+  device_id uuid not null,
+  fcm_token text not null check (char_length(fcm_token) between 20 and 4096),
+  updated_at timestamptz not null default now(),
+  primary key (user_id, device_id),
+  unique (fcm_token)
+);
+create index if not exists earntime_study_push_devices_user_idx
+  on public.earntime_study_push_devices(user_id);
+
 alter table public.profiles enable row level security;
 alter table public.earntime_state enable row level security;
 alter table public.earntime_device_states enable row level security;
@@ -194,6 +206,7 @@ alter table public.groups enable row level security;
 alter table public.group_members enable row level security;
 alter table public.group_app_rules enable row level security;
 alter table public.earntime_study_invites enable row level security;
+alter table public.earntime_study_push_devices enable row level security;
 
 create or replace function public.can_view_earntime_profile(p_profile_id uuid)
 returns boolean
@@ -395,7 +408,7 @@ grant execute on function public.sync_earntime_device_state(uuid, jsonb, bigint)
 revoke all on public.earntime_wallets, public.earntime_wallet_devices,
   public.earntime_activity_events, public.earntime_device_earn_remainders,
   public.earntime_wallet_ledger, public.earntime_wallet_milestones,
-  public.earntime_study_invites from anon, authenticated;
+  public.earntime_study_invites, public.earntime_study_push_devices from anon, authenticated;
 
 create or replace function public.sync_earntime_shared_wallet(
   p_device_id uuid,
@@ -744,7 +757,61 @@ $$;
 revoke all on function public.sync_earntime_productive_profile(text) from public;
 grant execute on function public.sync_earntime_productive_profile(text) to authenticated;
 
--- Study invitations are in-app only; no push token or device notification permission is needed.
+-- Push tokens remain private and are writable only for the authenticated device identity.
+create or replace function public.register_earntime_study_push_token(p_device_id uuid, p_fcm_token text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if auth.uid() is null then raise exception 'Sign in required'; end if;
+  if p_device_id is null then raise exception 'Device ID is required'; end if;
+  if p_fcm_token is null or char_length(p_fcm_token) not between 20 and 4096
+      or p_fcm_token <> btrim(p_fcm_token) then
+    raise exception 'Invalid study notification token';
+  end if;
+
+  -- A physical installation has one current account owner for its FCM token.
+  delete from public.earntime_study_push_devices
+    where fcm_token = p_fcm_token and (user_id <> auth.uid() or device_id <> p_device_id);
+  insert into public.earntime_study_push_devices(user_id, device_id, fcm_token)
+    values (auth.uid(), p_device_id, p_fcm_token)
+    on conflict (user_id, device_id) do update set
+      fcm_token = excluded.fcm_token,
+      updated_at = now();
+  return jsonb_build_object('registered', true);
+end;
+$$;
+revoke all on function public.register_earntime_study_push_token(uuid, text) from public;
+grant execute on function public.register_earntime_study_push_token(uuid, text) to authenticated;
+
+create or replace function public.unregister_earntime_study_push_token(p_device_id uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  removed boolean;
+begin
+  if auth.uid() is null then raise exception 'Sign in required'; end if;
+  if p_device_id is null then raise exception 'Device ID is required'; end if;
+  delete from public.earntime_study_push_devices
+    where user_id = auth.uid() and device_id = p_device_id;
+  removed := found;
+  return jsonb_build_object('removed', removed);
+end;
+$$;
+revoke all on function public.unregister_earntime_study_push_token(uuid) from public;
+grant execute on function public.unregister_earntime_study_push_token(uuid) to authenticated;
+
+-- Only the trusted Edge Function's service role can inspect invite/device tokens or prune stale tokens.
+grant select on public.earntime_study_invites, public.earntime_study_push_devices,
+  public.group_members, public.groups, public.profiles to service_role;
+grant delete on public.earntime_study_push_devices to service_role;
+
+-- The recipient sees each invitation in-app; the Edge Function also sends FCM to opted-in devices.
 create or replace function public.send_earntime_study_invite(p_group_id uuid, p_recipient_id uuid)
 returns jsonb
 language plpgsql
@@ -870,7 +937,7 @@ begin
   if exists (
     select 1 from jsonb_array_elements(p_apps) as entry(item)
     where jsonb_typeof(entry.item) <> 'object'
-      or coalesce(entry.item->>'package_name', '') !~ '^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$'
+      or coalesce(entry.item->>'package_name', '') !~ '^[A-Za-z0-9_]+([.][A-Za-z0-9_]+)+$'
       or char_length(coalesce(entry.item->>'app_name', '')) not between 1 and 160
       or coalesce(entry.item->>'category', '') not in ('productive', 'half')
   ) then raise exception 'Invalid shared app entry'; end if;
@@ -984,12 +1051,15 @@ begin
       or to_regclass('public.group_members') is null
       or to_regclass('public.group_app_rules') is null
       or to_regclass('public.earntime_study_invites') is null
+      or to_regclass('public.earntime_study_push_devices') is null
       or to_regprocedure('public.sync_earntime_state(jsonb,bigint)') is null
       or to_regprocedure('public.sync_earntime_device_state(uuid,jsonb,bigint)') is null
       or to_regprocedure('public.sync_earntime_shared_wallet(uuid,bigint,bigint,bigint,integer,bigint,jsonb)') is null
       or to_regprocedure('public.sync_earntime_productive_profile(text)') is null
       or to_regprocedure('public.sync_earntime_productive_profile(text,bigint)') is null
       or to_regprocedure('public.sync_earntime_group_apps(uuid,jsonb)') is null
+      or to_regprocedure('public.register_earntime_study_push_token(uuid,text)') is null
+      or to_regprocedure('public.unregister_earntime_study_push_token(uuid)') is null
       or to_regprocedure('public.send_earntime_study_invite(uuid,uuid)') is null
       or to_regprocedure('public.list_earntime_study_invites()') is null
       or to_regprocedure('public.respond_earntime_study_invite(uuid,boolean)') is null
