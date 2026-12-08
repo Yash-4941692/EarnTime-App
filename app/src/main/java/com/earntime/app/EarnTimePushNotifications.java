@@ -89,7 +89,7 @@ final class EarnTimePushNotifications {
         String userId = cloud.userId();
         String deviceId = store.deviceId();
         if (!REGISTRATION_IN_FLIGHT.compareAndSet(false, true)) return;
-        FirebaseMessaging.getInstance(app).getToken().addOnCompleteListener(task -> {
+        FirebaseMessaging.getInstance().getToken().addOnCompleteListener(task -> {
             if (!task.isSuccessful() || task.getResult() == null || task.getResult().trim().isEmpty()) {
                 REGISTRATION_IN_FLIGHT.set(false);
                 return;
