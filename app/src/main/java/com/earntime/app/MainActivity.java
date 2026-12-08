@@ -74,6 +74,8 @@ public final class MainActivity extends Activity {
     private static final int REQUEST_GOOGLE_SIGN_IN = 503;
     private static final String SUPABASE_SCHEMA_URL =
             "https://raw.githubusercontent.com/Yash-4941692/EarnTime-App/arena/d7e325e1-earntime-app/supabase/schema.sql";
+    private static final String INVITE_PAGE_BASE_URL =
+            "https://yash-4941692.github.io/EarnTime-App/join/";
 
     private final int bg = Color.rgb(9, 14, 25);
     private final int surface = Color.rgb(19, 28, 45);
