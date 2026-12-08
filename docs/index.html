@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b1220">
+  <meta name="description" content="EarnTime helps turn focused study time into a balanced break. Get the Android app or join a group.">
+  <meta property="og:title" content="EarnTime — make focus time count">
+  <meta property="og:description" content="Turn focused study time into a balanced break. Explore EarnTime for Android.">
+  <meta property="og:type" content="website">
+  <title>EarnTime — make focus time count</title>
+  <style>
+    :root { color-scheme: dark; --bg:#0b1220; --panel:#111c2d; --line:#26364b; --mint:#7de8bf; --text:#f5f8ff; --muted:#a9b6c9; --blue:#9abaff; }
+    * { box-sizing:border-box; }
+    body { margin:0; min-height:100vh; background:radial-gradient(ellipse at 50% -15%, #1a3d3b 0, transparent 43%),var(--bg); color:var(--text); font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif; }
+    a { color:inherit; }
+    .wrap { width:min(100% - 36px, 980px); margin:auto; }
+    header { height:78px; display:flex; align-items:center; justify-content:space-between; border-bottom:1px solid #ffffff12; }
+    .brand { display:flex; gap:11px; align-items:center; text-decoration:none; font-size:19px; font-weight:800; letter-spacing:-.03em; }
+    .mark { width:36px; height:36px; display:grid; place-items:center; border-radius:12px; background:var(--mint); color:#10231e; font-size:21px; }
+    .top-link { color:var(--muted); text-decoration:none; font-size:14px; }
+    main { padding:76px 0 80px; }
+    .hero { max-width:780px; margin:0 auto; text-align:center; }
+    .eyebrow { display:inline-flex; align-items:center; gap:8px; padding:7px 12px; border:1px solid #7de8bf44; border-radius:99px; color:var(--mint); background:#7de8bf0c; font-size:12px; font-weight:750; letter-spacing:.12em; text-transform:uppercase; }
+    h1 { margin:23px 0 18px; font-size:clamp(40px,7vw,70px); line-height:1.03; letter-spacing:-.055em; }
+    h1 span { color:var(--mint); }
+    .lede { max-width:630px; margin:0 auto; color:var(--muted); font-size:clamp(16px,2.5vw,19px); }
+    .actions { margin:32px auto 0; display:flex; flex-wrap:wrap; justify-content:center; gap:12px; }
+    .button { min-height:50px; display:inline-flex; align-items:center; justify-content:center; gap:9px; padding:0 20px; border:1px solid transparent; border-radius:14px; background:var(--mint); color:#10231e; font-weight:800; text-decoration:none; box-shadow:0 10px 34px #7de8bf20; transition:transform .15s,filter .15s; }
+    .button:hover { transform:translateY(-2px); filter:brightness(1.06); }
+    .button.secondary { border-color:var(--line); background:#111c2d; color:var(--text); box-shadow:none; }
+    .version { min-height:20px; margin:12px 0 0; color:var(--muted); font-size:12px; }
+    .features { margin:64px auto 0; display:grid; grid-template-columns:repeat(3,1fr); gap:14px; text-align:left; }
+    .feature { padding:22px; border:1px solid var(--line); border-radius:18px; background:linear-gradient(145deg,#152238,#101a2a); }
+    .feature-icon { color:var(--mint); font-size:22px; }
+    .feature h2 { margin:12px 0 6px; font-size:17px; letter-spacing:-.02em; }
+    .feature p { margin:0; color:var(--muted); font-size:14px; }
+    .bottom { margin:60px auto 0; color:var(--muted); text-align:center; font-size:13px; }
+    .bottom a { color:var(--blue); }
+    footer { padding:22px 0 28px; border-top:1px solid #ffffff12; color:#8593a8; text-align:center; font-size:12px; }
+    @media (max-width:700px) { main { padding-top:56px; } .features { grid-template-columns:1fr; margin-top:46px; } .feature { padding:19px; } }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <a class="brand" href="./" aria-label="EarnTime home"><span class="mark" aria-hidden="true">↗</span>EarnTime</a>
+      <a class="top-link" href="https://github.com/Yash-4941692/EarnTime-App">View project ↗</a>
+    </header>
+    <main>
+      <section class="hero">
+        <span class="eyebrow"><span aria-hidden="true">●</span> Focus with purpose</span>
+        <h1>Make your <span>focus time</span><br>count.</h1>
+        <p class="lede">Earn breaks from productive time, build steady study habits, and stay accountable with friends. EarnTime is a focus and screen-time app for Android.</p>
+        <div class="actions">
+          <a class="button" data-download href="https://github.com/Yash-4941692/EarnTime-App/raw/refs/heads/arena/d7e325e1-earntime-app/handoff/EarnTime-Android-1.0.11.apk">↓ <span>Get EarnTime for Android</span></a>
+          <a class="button secondary" href="join/">Join a group invitation</a>
+        </div>
+        <p class="version" id="version" aria-live="polite">Android APK · Free download</p>
+      </section>
+      <section class="features" aria-label="EarnTime features">
+        <article class="feature"><div class="feature-icon" aria-hidden="true">◷</div><h2>Focus earns your break</h2><p>Set a study-to-break ratio and earn a measured allowance from productive time.</p></article>
+        <article class="feature"><div class="feature-icon" aria-hidden="true">✦</div><h2>Build a steady streak</h2><p>Track study progress, milestones, and streaks as you build a consistent routine.</p></article>
+        <article class="feature"><div class="feature-icon" aria-hidden="true">◎</div><h2>Stay in it together</h2><p>Create a group, share an invite, and compare productive focus time on the leaderboard.</p></article>
+      </section>
+      <p class="bottom">Android may ask you to approve installing an APK downloaded outside Google Play. <a href="https://github.com/Yash-4941692/EarnTime-App">Read the project details</a>.</p>
+    </main>
+    <footer>EarnTime · A focus timer for Android</footer>
+  </div>
+  <script>
+    (() => {
+      const manifestPath = new URL('download.json', document.baseURI).toString();
+      fetch(manifestPath + '?t=' + Date.now(), { cache: 'no-store' }).then(r => {
+        if (!r.ok) throw new Error('manifest unavailable');
+        return r.json();
+      }).then(info => {
+        if (!info.apkUrl) return;
+        document.querySelectorAll('[data-download]').forEach(link => { link.href = info.apkUrl; });
+        const version = document.getElementById('version');
+        if (version && info.versionName) version.textContent = 'Android APK · Version ' + info.versionName;
+      }).catch(() => {});
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b1220">
+  <meta name="description" content="Open this EarnTime group invitation and join in the Android app.">
+  <meta property="og:title" content="You're invited to EarnTime">
+  <meta property="og:description" content="Open your group invite in EarnTime. No invite code typing required.">
+  <meta property="og:type" content="website">
+  <title>Join an EarnTime group</title>
+  <style>
+    :root { color-scheme:dark; --bg:#0b1220; --panel:#121d2d; --line:#2a3a50; --mint:#7de8bf; --text:#f5f8ff; --muted:#aab7ca; --blue:#9abaff; --gold:#ffd17b; }
+    * { box-sizing:border-box; }
+    body { margin:0; min-height:100vh; background:radial-gradient(ellipse at 50% -8%,#19413b 0,transparent 43%),var(--bg); color:var(--text); font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif; }
+    a { color:inherit; }
+    .shell { width:min(100% - 32px,650px); margin:0 auto; }
+    header { height:74px; display:flex; align-items:center; justify-content:space-between; border-bottom:1px solid #ffffff12; }
+    .brand { display:flex; align-items:center; gap:10px; color:var(--text); text-decoration:none; font-size:18px; font-weight:800; letter-spacing:-.03em; }
+    .mark { width:34px; height:34px; display:grid; place-items:center; border-radius:11px; background:var(--mint); color:#10231e; font-size:20px; }
+    .home { color:var(--muted); text-decoration:none; font-size:13px; }
+    main { padding:48px 0 58px; }
+    .card { padding:clamp(23px,6vw,42px); border:1px solid var(--line); border-radius:25px; background:linear-gradient(150deg,#162439,#111b2b 65%); box-shadow:0 22px 75px #0005; }
+    .eyebrow { color:var(--mint); font-size:12px; font-weight:800; letter-spacing:.14em; text-transform:uppercase; }
+    h1 { margin:13px 0 12px; font-size:clamp(30px,8vw,46px); line-height:1.08; letter-spacing:-.05em; }
+    .sub { margin:0; color:var(--muted); font-size:15px; }
+    .codebox { margin:25px 0 18px; padding:14px 16px; border:1px solid #ffffff13; border-radius:15px; background:#0a1220a8; }
+    .code-label { display:block; margin-bottom:4px; color:var(--muted); font-size:11px; font-weight:700; letter-spacing:.1em; text-transform:uppercase; }
+    .code-row { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+    #code { color:var(--gold); font-size:21px; font-weight:850; letter-spacing:.13em; overflow-wrap:anywhere; }
+    .copy { flex:none; min-height:38px; padding:0 13px; border:1px solid var(--line); border-radius:11px; background:#17253a; color:var(--text); font:inherit; font-size:12px; font-weight:750; cursor:pointer; }
+    .button { width:100%; min-height:54px; display:flex; justify-content:center; align-items:center; gap:9px; margin-top:12px; padding:0 18px; border:1px solid transparent; border-radius:14px; background:var(--mint); color:#10231e; font-weight:850; text-decoration:none; transition:transform .15s,filter .15s; }
+    .button:hover { transform:translateY(-1px); filter:brightness(1.05); }
+    .button.secondary { border-color:var(--line); background:#17253a; color:var(--text); }
+    .hint { margin:17px 0 0; color:var(--muted); font-size:12px; text-align:center; }
+    .error { display:none; margin-top:20px; padding:14px; border:1px solid #ff8d8d55; border-radius:13px; background:#ff6c6c12; color:#ffd2d2; font-size:14px; }
+    .steps { margin:19px 0 0; padding:0 0 0 19px; color:var(--muted); font-size:13px; }
+    .steps li { padding:3px 0; }
+    .steps strong { color:var(--text); }
+    footer { padding:18px 0 25px; color:#8492a8; text-align:center; font-size:12px; }
+    footer a { color:var(--blue); text-decoration:none; }
+    @media (max-width:420px) { main { padding-top:30px; } .code-row { align-items:flex-start; flex-direction:column; } .copy { width:100%; } }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header>
+      <a class="brand" href="../" aria-label="EarnTime home"><span class="mark" aria-hidden="true">↗</span>EarnTime</a>
+      <a class="home" href="../">About EarnTime</a>
+    </header>
+    <main>
+      <section class="card" aria-labelledby="title">
+        <span class="eyebrow">Group invitation</span>
+        <h1 id="title">You're invited to join a group.</h1>
+        <p class="sub" id="intro">Open the invite in EarnTime to join. Your invite code is ready—no need to type it.</p>
+        <div class="codebox" id="codebox" hidden>
+          <span class="code-label">Your invite code</span>
+          <div class="code-row"><strong id="code"></strong><button class="copy" id="copy" type="button">Copy code</button></div>
+        </div>
+        <a class="button" id="open-app" href="#" rel="nofollow"><span aria-hidden="true">↗</span><span>Open in EarnTime</span></a>
+        <a class="button secondary" id="download-app" data-download href="https://github.com/Yash-4941692/EarnTime-App/raw/refs/heads/arena/d7e325e1-earntime-app/handoff/EarnTime-Android-1.0.11.apk"><span aria-hidden="true">↓</span><span>Install EarnTime for Android</span></a>
+        <p class="hint" id="hint">On Android, tap Open in EarnTime. If the app isn't installed, the link can take you to the APK download.</p>
+        <ol class="steps" id="steps">
+          <li>Install EarnTime if needed, then return to this page.</li>
+          <li>Tap <strong>Open in EarnTime</strong> to join this group.</li>
+          <li>If asked, sign in with Google. You can also paste the copied invite code in Groups.</li>
+        </ol>
+        <div class="error" id="error" role="alert">This invite link is missing a valid code. Ask your friend to send a fresh invite.</div>
+      </section>
+    </main>
+    <footer><a href="https://github.com/Yash-4941692/EarnTime-App">EarnTime for Android</a> · Invite links contain only the group invite code.</footer>
+  </div>
+  <script>
+    (() => {
+      const params = new URLSearchParams(window.location.search);
+      const code = (params.get('code') || '').trim();
+      const groupName = (params.get('name') || '').trim().replace(/[\r\n\t]+/g, ' ').slice(0, 80);
+      const valid = /^[A-Za-z0-9_-]{4,64}$/.test(code);
+      const open = document.getElementById('open-app');
+      const download = document.getElementById('download-app');
+      const error = document.getElementById('error');
+      const codebox = document.getElementById('codebox');
+      const codeText = document.getElementById('code');
+      const title = document.getElementById('title');
+      const intro = document.getElementById('intro');
+      const hint = document.getElementById('hint');
+      const steps = document.getElementById('steps');
+      const isAndroid = /Android/i.test(navigator.userAgent);
+      let apkUrl = download.href;
+
+      if (!valid) {
+        title.textContent = 'This invite link is incomplete.';
+        intro.textContent = 'Ask the group creator to share a new invitation link or send you the invite code.';
+        error.style.display = 'block';
+        open.hidden = true;
+        download.hidden = true;
+        steps.hidden = true;
+        hint.hidden = true;
+        return;
+      }
+
+      codebox.hidden = false;
+      codeText.textContent = code;
+      if (groupName) title.textContent = 'Join “' + groupName + '” on EarnTime.';
+      document.title = groupName ? 'Join ' + groupName + ' on EarnTime' : 'Join an EarnTime group';
+      const appUri = 'earntime://join?code=' + encodeURIComponent(code);
+      const makeAndroidIntent = url => 'intent://join?code=' + encodeURIComponent(code)
+        + '#Intent;scheme=earntime;package=com.earntime.app;S.browser_fallback_url=' + encodeURIComponent(url) + ';end';
+      open.href = isAndroid ? makeAndroidIntent(apkUrl) : appUri;
+
+      if (!isAndroid) {
+        hint.textContent = 'EarnTime is currently an Android app. Save this invite code and open the link on an Android phone with EarnTime installed.';
+      }
+
+      document.getElementById('copy').addEventListener('click', async () => {
+        const button = document.getElementById('copy');
+        try {
+          await navigator.clipboard.writeText(code);
+        } catch (_) {
+          const helper = document.createElement('textarea');
+          helper.value = code;
+          helper.style.position = 'fixed';
+          helper.style.opacity = '0';
+          document.body.appendChild(helper);
+          helper.select();
+          document.execCommand('copy');
+          helper.remove();
+        }
+        button.textContent = 'Copied!';
+        window.setTimeout(() => { button.textContent = 'Copy code'; }, 1800);
+      });
+
+      const manifestUrl = new URL('../download.json', window.location.href);
+      fetch(manifestUrl.toString() + '?t=' + Date.now(), { cache: 'no-store' }).then(response => {
+        if (!response.ok) throw new Error('download details unavailable');
+        return response.json();
+      }).then(info => {
+        if (!info.apkUrl) return;
+        apkUrl = info.apkUrl;
+        download.href = apkUrl;
+        if (info.versionName) download.lastElementChild.textContent = 'Install EarnTime ' + info.versionName + ' for Android';
+        if (isAndroid) open.href = makeAndroidIntent(apkUrl);
+      }).catch(() => {});
+    })();
+  </script>
+</body>
+</html>

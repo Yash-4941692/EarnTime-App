@@ -6,6 +6,7 @@ on:
     tags: [ 'v*' ]
     paths-ignore:
       - 'handoff/**'
+      - 'docs/**'
   workflow_dispatch:
 
 permissions:
@@ -109,9 +110,10 @@ jobs:
           printf '{"versionCode":%s,"versionName":"%s","apkUrl":"%s","sha256":"%s"}\n' \
             "${{ steps.apk.outputs.version_code }}" "${{ steps.apk.outputs.version }}" "$APK_URL" "$APK_SHA256" \
             > handoff/update.json
+          cp handoff/update.json docs/download.json
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A handoff/
+          git add -A handoff/ docs/download.json
           if git diff --cached --quiet; then exit 0; fi
           git commit -m "Attach Android APK for direct download"
           git push origin "HEAD:${GITHUB_REF_NAME}"

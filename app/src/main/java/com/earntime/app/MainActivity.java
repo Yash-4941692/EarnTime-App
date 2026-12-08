@@ -1053,14 +1053,16 @@ public final class MainActivity extends Activity {
             return;
         }
         String safeCode = inviteCode.trim();
-        String appLink = new Uri.Builder().scheme("earntime").authority("join")
-                .appendQueryParameter("code", safeCode).build().toString();
         String safeName = groupName == null ? "my group" : groupName.replace('\n', ' ').replace('\r', ' ').trim();
         if (safeName.isEmpty()) safeName = "my group";
-        String plainText = "Join \"" + safeName + "\" on EarnTime:\n"
-                + "Tap to join:\n" + appLink + "\nInvite code: " + safeCode;
-        String htmlText = "Join <b>\"" + escapeHtml(safeName) + "\"</b> on EarnTime:<br>"
-                + "<a href=\"" + escapeHtml(appLink) + "\">Tap to join</a><br>"
+        String inviteUrl = Uri.parse(INVITE_PAGE_BASE_URL).buildUpon()
+                .appendQueryParameter("code", safeCode)
+                .appendQueryParameter("name", safeName)
+                .build().toString();
+        String plainText = "You're invited to join \"" + safeName + "\" on EarnTime!\n\n"
+                + "Open this link to join:\n" + inviteUrl + "\n\nInvite code: " + safeCode;
+        String htmlText = "You're invited to join <b>\"" + escapeHtml(safeName) + "\"</b> on EarnTime!<br><br>"
+                + "<a href=\"" + escapeHtml(inviteUrl) + "\">Open this link to join</a><br><br>"
                 + "Invite code: <b>" + escapeHtml(safeCode) + "</b>";
         Intent share = new Intent(Intent.ACTION_SEND); share.setType("text/plain");
         // Keep EXTRA_TEXT a plain String for share targets that use getStringExtra().
@@ -1883,8 +1885,8 @@ public final class MainActivity extends Activity {
     private String getVersionName() {
         try {
             String version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-            return version == null ? "1.0.11" : version;
-        } catch (PackageManager.NameNotFoundException ignored) { return "1.0.11"; }
+            return version == null ? "1.0.12" : version;
+        } catch (PackageManager.NameNotFoundException ignored) { return "1.0.12"; }
     }
 
     private Button smallStepButton(String label) {
