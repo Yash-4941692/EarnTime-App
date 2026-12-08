@@ -750,10 +750,10 @@ public final class MainActivity extends Activity {
         LinearLayout card = panel();
         LinearLayout.LayoutParams cardLp = match(); cardLp.bottomMargin = dp(9); page.addView(card, cardLp);
         LinearLayout heading = new LinearLayout(this); heading.setGravity(Gravity.CENTER_VERTICAL);
-        TextView groupName = text(name, 15, white, true); heading.addView(groupName, new LinearLayout.LayoutParams(0, -2, 1f));
-        heading.addView(text("private".equals(visibility) ? "PRIVATE" : "PUBLIC", 9, "private".equals(visibility) ? gold : mint, true));
+        TextView groupName = text(name, 16, white, true); heading.addView(groupName, new LinearLayout.LayoutParams(0, -2, 1f));
+        heading.addView(text("private".equals(visibility) ? "PRIVATE" : "PUBLIC", 11, "private".equals(visibility) ? gold : mint, true));
         card.addView(heading);
-        TextView hint = text(member ? "Leaderboard ranks productive focus time" : "Open group · join the productive-focus leaderboard", 11, muted, false);
+        TextView hint = text(member ? "Leaderboard ranks productive focus time" : "Public group · signed-in members can join", 13, muted, false);
         LinearLayout.LayoutParams hintLp = wrap(); hintLp.topMargin = dp(4); card.addView(hint, hintLp);
         LinearLayout buttons = new LinearLayout(this);
         LinearLayout.LayoutParams buttonsLp = wrap(); buttonsLp.topMargin = dp(9); card.addView(buttons, buttonsLp);
@@ -875,15 +875,15 @@ public final class MainActivity extends Activity {
         LinearLayout privateOption = panel();
         privateOption.setPadding(dp(12), dp(12), dp(10), dp(12));
         TextView publicName = text("PUBLIC", 12, white, true);
-        TextView publicHelp = text("Discoverable by everyone", 10, muted, false);
+        TextView publicHelp = text("Listed for signed-in users", 12, muted, false);
         TextView privateName = text("PRIVATE", 12, white, true);
-        TextView privateHelp = text("Join with an invite code", 10, muted, false);
+        TextView privateHelp = text("Hidden; join by invite link or code", 12, muted, false);
         publicOption.addView(publicName);
         LinearLayout.LayoutParams publicHelpLp = wrap(); publicHelpLp.topMargin = dp(5); publicOption.addView(publicHelp, publicHelpLp);
         privateOption.addView(privateName);
         LinearLayout.LayoutParams privateHelpLp = wrap(); privateHelpLp.topMargin = dp(5); privateOption.addView(privateHelp, privateHelpLp);
-        choices.addView(publicOption, new LinearLayout.LayoutParams(0, dp(80), 1f));
-        LinearLayout.LayoutParams privateOptionLp = new LinearLayout.LayoutParams(0, dp(80), 1f);
+        choices.addView(publicOption, new LinearLayout.LayoutParams(0, dp(96), 1f));
+        LinearLayout.LayoutParams privateOptionLp = new LinearLayout.LayoutParams(0, dp(96), 1f);
         privateOptionLp.leftMargin = dp(9); choices.addView(privateOption, privateOptionLp);
         form.addView(choices);
         Runnable updateSelection = () -> {
@@ -1290,35 +1290,7 @@ public final class MainActivity extends Activity {
                 JSONArray results = cloud.leaderboard(groupId);
                 runOnUiThread(() -> {
                     groupLoading = false;
-                    ScrollView scroll = new ScrollView(this);
-                    LinearLayout list = new LinearLayout(this); list.setOrientation(LinearLayout.VERTICAL);
-                    list.setPadding(dp(3), dp(4), dp(3), dp(4));
-                    TextView note = text("Ranked by productive focus time. Tap Apps to see categories the member chose to share.", 12, muted, false);
-                    LinearLayout.LayoutParams noteLp = wrap(); noteLp.bottomMargin = dp(10); list.addView(note, noteLp);
-                    int rank = 0;
-                    for (int i = 0; i < results.length(); i++) {
-                        JSONObject row = results.optJSONObject(i);
-                        JSONObject profile = row == null ? null : row.optJSONObject("profiles");
-                        if (profile == null) continue;
-                        rank++;
-                        String memberId = row.optString("user_id", "");
-                        String memberName = profile.optString("display_name", "Member");
-                        LinearLayout item = panel(); item.setOrientation(LinearLayout.HORIZONTAL); item.setGravity(Gravity.CENTER_VERTICAL);
-                        LinearLayout.LayoutParams itemLp = match(); itemLp.bottomMargin = dp(7); list.addView(item, itemLp);
-                        TextView place = text(String.valueOf(rank), 14, mint, true);
-                        LinearLayout.LayoutParams placeLp = new LinearLayout.LayoutParams(dp(28), -2); item.addView(place, placeLp);
-                        LinearLayout memberCopy = new LinearLayout(this); memberCopy.setOrientation(LinearLayout.VERTICAL);
-                        TextView name = text(memberName, 13, white, true);
-                        TextView score = text(EarnTimeStore.formatDuration(profile.optLong("productive_focus_ms", 0L)), 11, muted, false);
-                        memberCopy.addView(name); memberCopy.addView(score);
-                        item.addView(memberCopy, new LinearLayout.LayoutParams(0, -2, 1f));
-                        Button apps = pillButton("Apps", surfaceLight); apps.setTextSize(10);
-                        item.addView(apps);
-                        apps.setOnClickListener(v -> loadGroupMemberApps(groupId, memberId, memberName));
-                    }
-                    if (rank == 0) list.addView(text("No productive focus scores yet. Focus on a Productive app or choose Study mode in a Half-unproductive app to start.", 13, muted, false));
-                    scroll.addView(list);
-                    new AlertDialog.Builder(this).setTitle(groupName + " leaderboard").setView(scroll).setPositiveButton("Done", null).show();
+                    showLeaderboardDialog(groupId, groupName, results);
                 });
             } catch (Exception error) {
                 String detail = conciseError(error);
@@ -1335,6 +1307,139 @@ public final class MainActivity extends Activity {
                 });
             }
         });
+    }
+
+    private void showLeaderboardDialog(String groupId, String groupName, JSONArray results) {
+        Dialog dialog = new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+        FrameLayout overlay = new FrameLayout(this);
+        overlay.setBackgroundColor(Color.TRANSPARENT);
+        overlay.setClickable(true);
+        LinearLayout card = gradientPanel(new int[]{Color.rgb(25, 43, 61), Color.rgb(17, 26, 42)}, 26);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(20), dp(18), dp(20), dp(18));
+        card.setClickable(true);
+        card.setOnClickListener(v -> { });
+
+        int availableHeight = Math.max(dp(280), getResources().getDisplayMetrics().heightPixels - dp(48));
+        int cardHeight = Math.min(dp(680), availableHeight);
+        int cardWidth = Math.min(dp(500), getResources().getDisplayMetrics().widthPixels - dp(28));
+        overlay.addView(card, new FrameLayout.LayoutParams(cardWidth, cardHeight, Gravity.CENTER));
+        overlay.setOnClickListener(v -> dialog.dismiss());
+
+        LinearLayout heading = new LinearLayout(this);
+        heading.setGravity(Gravity.CENTER_VERTICAL);
+        TextView eyebrow = text("GROUP LEADERBOARD", 12, mint, true);
+        heading.addView(eyebrow, new LinearLayout.LayoutParams(0, -2, 1f));
+        Button close = pillButton("×", surfaceLight);
+        close.setTextSize(23);
+        close.setMinWidth(dp(44)); close.setMinHeight(dp(44)); close.setPadding(0, 0, 0, 0);
+        close.setContentDescription("Close leaderboard");
+        heading.addView(close);
+        card.addView(heading);
+        close.setOnClickListener(v -> dialog.dismiss());
+
+        TextView title = text(groupName, 25, white, true);
+        title.setMaxLines(2);
+        title.setLineSpacing(dp(1), 1f);
+        LinearLayout.LayoutParams titleLp = match(); titleLp.topMargin = dp(10); card.addView(title, titleLp);
+        TextView subtitle = text("Ranked by productive focus time", 14, muted, false);
+        LinearLayout.LayoutParams subtitleLp = wrap(); subtitleLp.topMargin = dp(4); card.addView(subtitle, subtitleLp);
+
+        LinearLayout rule = panel();
+        rule.setPadding(dp(13), dp(11), dp(13), dp(11));
+        TextView ruleText = text("Scores count Productive app time and Study mode in Half-unproductive apps.",
+                13, white, false);
+        rule.addView(ruleText);
+        LinearLayout.LayoutParams ruleLp = match(); ruleLp.topMargin = dp(14); ruleLp.bottomMargin = dp(12);
+        card.addView(rule, ruleLp);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(false);
+        scroll.setClipToPadding(false);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        TextView listHeading = text("MEMBER RANKING", 12, blue, true);
+        LinearLayout.LayoutParams listHeadingLp = wrap(); listHeadingLp.bottomMargin = dp(9);
+        list.addView(listHeading, listHeadingLp);
+        int rank = 0;
+        for (int i = 0; i < results.length(); i++) {
+            JSONObject row = results.optJSONObject(i);
+            JSONObject profile = row == null ? null : row.optJSONObject("profiles");
+            if (profile == null) continue;
+            rank++;
+            String memberId = row.optString("user_id", "");
+            String rawName = profile.optString("display_name", "Member").trim();
+            String memberName = rawName.isEmpty() ? "Member" : rawName;
+            boolean firstPlace = rank == 1;
+            int rowColor = firstPlace ? Color.rgb(29, 61, 59) : surface;
+            int badgeColor = firstPlace ? Color.rgb(83, 66, 34) : surfaceLight;
+            int badgeTextColor = firstPlace ? gold : mint;
+
+            LinearLayout item = new LinearLayout(this);
+            item.setOrientation(LinearLayout.HORIZONTAL);
+            item.setGravity(Gravity.CENTER_VERTICAL);
+            item.setPadding(dp(11), dp(11), dp(11), dp(11));
+            item.setBackground(surfaceDrawable(rowColor, 18));
+            LinearLayout.LayoutParams itemLp = match(); itemLp.bottomMargin = dp(8); list.addView(item, itemLp);
+
+            TextView place = text(String.valueOf(rank), 15, badgeTextColor, true);
+            place.setGravity(Gravity.CENTER);
+            place.setContentDescription("Rank " + rank);
+            place.setBackground(surfaceDrawable(badgeColor, 14));
+            item.addView(place, new LinearLayout.LayoutParams(dp(44), dp(44)));
+
+            LinearLayout memberCopy = new LinearLayout(this);
+            memberCopy.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout.LayoutParams memberLp = new LinearLayout.LayoutParams(0, -2, 1f);
+            memberLp.leftMargin = dp(11); memberLp.rightMargin = dp(8);
+            item.addView(memberCopy, memberLp);
+            TextView name = text(memberName, 16, white, true);
+            name.setSingleLine(true);
+            name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            TextView score = text(EarnTimeStore.formatDuration(profile.optLong("productive_focus_ms", 0L)),
+                    14, mint, false);
+            score.setSingleLine(true);
+            score.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            memberCopy.addView(name);
+            LinearLayout.LayoutParams scoreLp = wrap(); scoreLp.topMargin = dp(3); memberCopy.addView(score, scoreLp);
+
+            Button apps = pillButton("Apps", surfaceLight);
+            apps.setTextSize(12);
+            apps.setMinWidth(dp(64)); apps.setMinHeight(dp(44));
+            apps.setPadding(dp(10), dp(4), dp(10), dp(4));
+            apps.setContentDescription("View shared app categories for " + memberName);
+            item.addView(apps);
+            apps.setOnClickListener(v -> loadGroupMemberApps(groupId, memberId, memberName));
+        }
+        if (rank == 0) {
+            LinearLayout empty = panel();
+            empty.addView(text("No scores yet", 17, white, true));
+            TextView emptyCopy = text("Focus on a Productive app, or choose Study mode in a Half-unproductive app, to start earning leaderboard time.",
+                    14, muted, false);
+            LinearLayout.LayoutParams emptyLp = wrap(); emptyLp.topMargin = dp(6); empty.addView(emptyCopy, emptyLp);
+            list.addView(empty, match());
+        }
+        scroll.addView(list);
+        card.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+
+        Button done = pillButton("Done", mint);
+        done.setTextColor(Color.rgb(10, 36, 32));
+        LinearLayout.LayoutParams doneLp = matchHeight(dp(48)); doneLp.topMargin = dp(12); card.addView(done, doneLp);
+        done.setOnClickListener(v -> dialog.dismiss());
+
+        dialog.setContentView(overlay);
+        dialog.setCancelable(true);
+        dialog.setCanceledOnTouchOutside(true);
+        dialog.show();
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            window.setDimAmount(0.68f);
+            window.setLayout(-1, -1);
+        }
     }
 
     private String leaderboardErrorMessage(Exception error) {
@@ -1357,9 +1462,8 @@ public final class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     groupLoading = false;
                     if (apps.length() == 0) {
-                        new AlertDialog.Builder(this).setTitle(memberName + "'s apps")
-                                .setMessage("No shared Productive or Half-unproductive apps yet. They can enable app sharing from the Groups account card.")
-                                .setPositiveButton("Done", null).show();
+                        showGroupInfoDialog(memberName + "'s shared apps",
+                                "No shared Productive or Half-unproductive app names yet. This member can enable app sharing from the Groups account card.");
                         return;
                     }
                     StringBuilder details = new StringBuilder();
@@ -1368,16 +1472,77 @@ public final class MainActivity extends Activity {
                         if (app == null) continue;
                         String category = EarnTimeStore.HALF.equals(app.optString("category"))
                                 ? "Half-unproductive" : "Productive";
-                        details.append("• ").append(app.optString("app_name", app.optString("package_name", "App")))
-                                .append("  ·  ").append(category).append('\n');
+                        details.append("•  ").append(app.optString("app_name", app.optString("package_name", "App")))
+                                .append("\n   ").append(category).append("\n\n");
                     }
-                    new AlertDialog.Builder(this).setTitle(memberName + "'s shared apps")
-                            .setMessage(details.toString()).setPositiveButton("Done", null).show();
+                    showGroupInfoDialog(memberName + "'s shared apps", details.toString().trim());
                 });
             } catch (Exception error) {
                 runOnUiThread(() -> { groupLoading = false; reportCloudError(error, "Shared app categories could not load"); });
             }
         });
+    }
+
+    private void showGroupInfoDialog(String titleText, String bodyText) {
+        Dialog dialog = new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        FrameLayout overlay = new FrameLayout(this);
+        overlay.setBackgroundColor(Color.TRANSPARENT);
+        overlay.setClickable(true);
+
+        LinearLayout card = gradientPanel(new int[]{Color.rgb(25, 43, 61), Color.rgb(17, 26, 42)}, 26);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(20), dp(18), dp(20), dp(18));
+        card.setClickable(true);
+        card.setOnClickListener(v -> { });
+        int availableHeight = Math.max(dp(280), getResources().getDisplayMetrics().heightPixels - dp(72));
+        int cardHeight = Math.min(dp(560), availableHeight);
+        int cardWidth = Math.min(dp(460), getResources().getDisplayMetrics().widthPixels - dp(32));
+        overlay.addView(card, new FrameLayout.LayoutParams(cardWidth, cardHeight, Gravity.CENTER));
+        overlay.setOnClickListener(v -> dialog.dismiss());
+
+        LinearLayout heading = new LinearLayout(this);
+        heading.setGravity(Gravity.CENTER_VERTICAL);
+        TextView eyebrow = text("MEMBER APP SHARING", 12, mint, true);
+        heading.addView(eyebrow, new LinearLayout.LayoutParams(0, -2, 1f));
+        Button close = pillButton("×", surfaceLight);
+        close.setTextSize(23); close.setMinWidth(dp(44)); close.setMinHeight(dp(44));
+        close.setPadding(0, 0, 0, 0); close.setContentDescription("Close shared apps");
+        heading.addView(close);
+        card.addView(heading);
+        close.setOnClickListener(v -> dialog.dismiss());
+
+        TextView title = text(titleText, 23, white, true);
+        title.setMaxLines(2);
+        LinearLayout.LayoutParams titleLp = match(); titleLp.topMargin = dp(10); card.addView(title, titleLp);
+        TextView note = text("Only opted-in app names are shown; per-app time is never shared.", 13, muted, false);
+        LinearLayout.LayoutParams noteLp = wrap(); noteLp.topMargin = dp(6); noteLp.bottomMargin = dp(13); card.addView(note, noteLp);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(false);
+        TextView body = text(bodyText, 15, white, false);
+        body.setLineSpacing(dp(4), 1f);
+        body.setPadding(dp(14), dp(13), dp(14), dp(13));
+        body.setBackground(surfaceDrawable(surface, 18));
+        scroll.addView(body);
+        card.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+
+        Button done = pillButton("Done", mint);
+        done.setTextColor(Color.rgb(10, 36, 32));
+        LinearLayout.LayoutParams doneLp = matchHeight(dp(48)); doneLp.topMargin = dp(12); card.addView(done, doneLp);
+        done.setOnClickListener(v -> dialog.dismiss());
+
+        dialog.setContentView(overlay);
+        dialog.setCancelable(true);
+        dialog.setCanceledOnTouchOutside(true);
+        dialog.show();
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            window.setDimAmount(0.68f);
+            window.setLayout(-1, -1);
+        }
     }
 
     private void shareInvite(String groupId, String groupName) {
@@ -1887,8 +2052,8 @@ public final class MainActivity extends Activity {
     private String getVersionName() {
         try {
             String version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-            return version == null ? "1.0.12" : version;
-        } catch (PackageManager.NameNotFoundException ignored) { return "1.0.12"; }
+            return version == null ? "1.0.13" : version;
+        } catch (PackageManager.NameNotFoundException ignored) { return "1.0.13"; }
     }
 
     private Button smallStepButton(String label) {
