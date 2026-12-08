@@ -25,7 +25,10 @@ import android.provider.Settings;
 import android.text.Editable;
 import android.text.InputFilter;
 import android.text.InputType;
+import android.text.SpannableString;
+import android.text.Spanned;
 import android.text.TextWatcher;
+import android.text.style.URLSpan;
 import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
@@ -72,6 +75,8 @@ public final class MainActivity extends Activity {
     private static final String TAB_GROUPS = "groups";
     private static final String TAB_SETTINGS = "settings";
     private static final int REQUEST_GOOGLE_SIGN_IN = 503;
+    private static final String SUPABASE_SCHEMA_URL =
+            "https://raw.githubusercontent.com/Yash-4941692/EarnTime-App/arena/d7e325e1-earntime-app/supabase/schema.sql";
 
     private final int bg = Color.rgb(9, 14, 25);
     private final int surface = Color.rgb(19, 28, 45);
@@ -92,6 +97,7 @@ public final class MainActivity extends Activity {
     private boolean updateCheckInFlight;
     private boolean accountSyncInFlight;
     private boolean accountSyncRetryRequested;
+    private boolean schemaSetupRequired;
     private boolean autoUpdateCheckStarted;
     private boolean inviteJoinInFlight;
     private boolean groupAppsSyncInFlight;
@@ -679,12 +685,19 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams onLp = wrap(); onLp.topMargin = dp(7); account.addView(onTime, onLp);
         TextView backupStatus = text(accountSyncStatus, 11,
                 accountSyncStatus.startsWith("Backup pending") || accountSyncStatus.startsWith("Sync unavailable")
-                        || accountSyncStatus.startsWith("This device") ? gold : muted, false);
+                        || accountSyncStatus.startsWith("This device") || schemaSetupRequired ? gold : muted, false);
         LinearLayout.LayoutParams backupLp = wrap(); backupLp.topMargin = dp(7); account.addView(backupStatus, backupLp);
         Button syncNow = pillButton(accountSyncInFlight ? "Syncing account…" : "Sync now", surfaceLight);
         syncNow.setEnabled(!accountSyncInFlight);
         LinearLayout.LayoutParams syncLp = wrap(); syncLp.topMargin = dp(8); account.addView(syncNow, syncLp);
         syncNow.setOnClickListener(v -> syncAccountState(true));
+        if (schemaSetupRequired) {
+            Button openSchema = pillButton("Open Supabase setup SQL", gold);
+            LinearLayout.LayoutParams schemaLp = wrap(); schemaLp.topMargin = dp(7); account.addView(openSchema, schemaLp);
+            openSchema.setOnClickListener(v -> openSupabaseSchema());
+            TextView setupHint = text("Run the full script once in Supabase Dashboard → SQL Editor, then tap Sync now.", 11, muted, false);
+            LinearLayout.LayoutParams hintLp = wrap(); hintLp.topMargin = dp(5); account.addView(setupHint, hintLp);
+        }
         renderGroupAppSharing(account);
         LinearLayout.LayoutParams accountLp = match(); accountLp.bottomMargin = dp(13); page.addView(account, accountLp);
 
@@ -734,6 +747,7 @@ public final class MainActivity extends Activity {
         String groupId = group.optString("id");
         String name = group.optString("name", "Focus group");
         String visibility = group.optString("visibility", "public");
+        boolean owner = cloud != null && cloud.userId().equals(group.optString("created_by", ""));
         LinearLayout card = panel();
         LinearLayout.LayoutParams cardLp = match(); cardLp.bottomMargin = dp(9); page.addView(card, cardLp);
         LinearLayout heading = new LinearLayout(this); heading.setGravity(Gravity.CENTER_VERTICAL);
@@ -757,6 +771,36 @@ public final class MainActivity extends Activity {
             buttons.addView(join);
             join.setOnClickListener(v -> performCloud("Joining group…", () -> cloud.joinPublicGroup(groupId)));
         }
+        if (member) {
+            Button manageMembership = pillButton(owner ? "Delete group" : "Leave group",
+                    owner ? Color.rgb(91, 39, 48) : surfaceLight);
+            LinearLayout.LayoutParams manageLp = wrap(); manageLp.topMargin = dp(7);
+            card.addView(manageMembership, manageLp);
+            manageMembership.setOnClickListener(v -> {
+                if (owner) confirmDeleteGroup(groupId, name);
+                else confirmLeaveGroup(groupId, name);
+            });
+        }
+    }
+
+    private void confirmLeaveGroup(String groupId, String groupName) {
+        new AlertDialog.Builder(this)
+                .setTitle("Leave " + groupName + "?")
+                .setMessage("You will be removed from this group, and your shared app categories for it will be deleted. You can rejoin later with an invite or by joining the public group again.")
+                .setNegativeButton("Keep group", null)
+                .setPositiveButton("Leave group", (dialog, which) ->
+                        performCloud("Leaving group…", () -> cloud.leaveGroup(groupId)))
+                .show();
+    }
+
+    private void confirmDeleteGroup(String groupId, String groupName) {
+        new AlertDialog.Builder(this)
+                .setTitle("Delete " + groupName + "?")
+                .setMessage("This permanently deletes the group, all memberships, and all shared app categories. This cannot be undone.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Delete group", (dialog, which) ->
+                        performCloud("Deleting group…", () -> cloud.deleteGroup(groupId)))
+                .show();
     }
 
     private boolean containsGroup(JSONArray membershipRows, String id) {
@@ -933,13 +977,21 @@ public final class MainActivity extends Activity {
                     refreshGroups();
                 });
             } catch (Exception error) {
+                String detail = conciseError(error);
+                boolean missingSchema = isDatabaseSchemaError(detail);
                 runOnUiThread(() -> {
                     if (isFinishing() || !dialog.isShowing()) return;
                     requestInFlight[0] = false;
                     create.setEnabled(true); create.setText("Try again"); spinner.setVisibility(View.GONE);
                     dialog.setCancelable(true);
-                    feedback.setText("We couldn't create the group yet. Check your connection and try again.");
+                    feedback.setText(missingSchema ? "Supabase database setup is required. Run supabase/schema.sql, then try again."
+                            : "We couldn't create the group: " + detail);
                     feedback.setVisibility(View.VISIBLE);
+                    if (missingSchema) {
+                        schemaSetupRequired = true;
+                        accountSyncStatus = "Database setup needed — run supabase/schema.sql.";
+                        showCloudError(databaseSetupMessage("Group creation", detail));
+                    }
                 });
             }
         });
@@ -1005,13 +1057,20 @@ public final class MainActivity extends Activity {
         }
         String appLink = new Uri.Builder().scheme("earntime").authority("join")
                 .appendQueryParameter("code", inviteCode).build().toString();
-        String androidIntentLink = "intent://join?code=" + Uri.encode(inviteCode)
-                + "#Intent;scheme=earntime;package=com.earntime.app;end";
+        String safeName = groupName == null ? "my group" : groupName.replace('\n', ' ').replace('\r', ' ').trim();
+        if (safeName.isEmpty()) safeName = "my group";
+        String linkPrefix = "Join \"" + safeName + "\" on EarnTime:\n";
+        String plainText = linkPrefix + appLink + "\nCode: " + inviteCode;
+        SpannableString linkedText = new SpannableString(plainText);
+        linkedText.setSpan(new URLSpan(appLink), linkPrefix.length(), linkPrefix.length() + appLink.length(),
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        String htmlText = "Join <b>\"" + escapeHtml(safeName) + "\"</b> on EarnTime:<br>"
+                + "<a href=\"" + escapeHtml(appLink) + "\">Tap to join</a><br>"
+                + "Code: <b>" + escapeHtml(inviteCode) + "</b>";
         Intent share = new Intent(Intent.ACTION_SEND); share.setType("text/plain");
-        share.putExtra(Intent.EXTRA_SUBJECT, "Join my EarnTime focus group");
-        share.putExtra(Intent.EXTRA_TEXT, "Join my EarnTime group \"" + groupName + "\" and compete on productive focus time. Tap to open EarnTime and join: "
-                + androidIntentLink + "\nDirect app link: " + appLink
-                + "\nIf links are unsupported, enter this invite code in Groups → Join by invite code: " + inviteCode);
+        share.putExtra(Intent.EXTRA_SUBJECT, "EarnTime group invite");
+        share.putExtra(Intent.EXTRA_TEXT, linkedText);
+        share.putExtra(Intent.EXTRA_HTML_TEXT, htmlText);
         startActivity(Intent.createChooser(share, "Invite friends"));
     }
 
@@ -1073,6 +1132,7 @@ public final class MainActivity extends Activity {
                 cloud.syncProductiveProfile(store.productiveFocusTimeMs());
                 runOnUiThread(() -> {
                     accountSyncInFlight = false;
+                    schemaSetupRequired = false;
                     boolean retry = accountSyncRetryRequested;
                     accountSyncRetryRequested = false;
                     accountSyncStatus = restored ? "Latest account backup restored to this device." : "Your app data is backed up to your account.";
@@ -1085,14 +1145,18 @@ public final class MainActivity extends Activity {
                 });
             } catch (Exception error) {
                 String reason = conciseError(error);
+                boolean missingSchema = isDatabaseSchemaError(reason);
+                String message = missingSchema ? databaseSetupMessage("Account backup", reason)
+                        : "Account backup failed: " + reason + ". Your local data is safe; retry when the connection is available.";
                 runOnUiThread(() -> {
                     accountSyncInFlight = false;
+                    schemaSetupRequired = missingSchema;
                     boolean retry = accountSyncRetryRequested;
                     accountSyncRetryRequested = false;
-                    accountSyncStatus = "Backup pending — " + reason;
+                    accountSyncStatus = missingSchema ? "Database setup needed — run supabase/schema.sql."
+                            : "Backup pending — " + reason;
                     if (TAB_GROUPS.equals(currentTab)) render();
-                    if (force) showCloudError("Account backup failed: " + reason
-                            + ". Your local data is safe. Check the network and confirm the latest supabase/schema.sql was run.");
+                    if (force) showCloudError(message);
                     if (retry) uiHandler.postDelayed(() -> syncAccountState(true), 500L);
                 });
             }
@@ -1100,10 +1164,47 @@ public final class MainActivity extends Activity {
     }
 
     private String conciseError(Exception error) {
-        String message = error == null ? "Unknown sync error." : error.getMessage();
-        if (message == null || message.trim().isEmpty()) message = error.getClass().getSimpleName();
+        Exception source = error;
+        while (source != null && source.getCause() instanceof Exception
+                && (source instanceof java.util.concurrent.ExecutionException
+                || source instanceof java.util.concurrent.CompletionException)) {
+            source = (Exception) source.getCause();
+        }
+        String message = source == null ? null : source.getMessage();
+        if (message == null || message.trim().isEmpty()) message = source == null ? "Unknown sync error." : source.getClass().getSimpleName();
         message = message.replace('\n', ' ').replace('\r', ' ').trim();
-        return message.length() <= 150 ? message : message.substring(0, 147) + "…";
+        return message.length() <= 220 ? message : message.substring(0, 217) + "…";
+    }
+
+    private boolean isDatabaseSchemaError(String message) {
+        if (message == null) return false;
+        String lower = message.toLowerCase(java.util.Locale.ROOT);
+        return lower.contains("supabase database setup is incomplete")
+                || lower.contains("supabase request failed (404)")
+                || lower.contains("pgrst200") || lower.contains("pgrst202") || lower.contains("pgrst204") || lower.contains("pgrst205")
+                || lower.contains("42p01") || lower.contains("42703") || lower.contains("42883")
+                || lower.contains("schema cache") || lower.contains("could not find the table")
+                || lower.contains("could not find the function")
+                || (lower.contains("relation") && lower.contains("does not exist"))
+                || (lower.contains("function") && lower.contains("does not exist"));
+    }
+
+    private String databaseSetupMessage(String operation, String detail) {
+        return "Supabase database setup is incomplete. " + operation
+                + " needs the current supabase/schema.sql to be run once in Supabase Dashboard → SQL Editor. "
+                + "Your local data is safe. After running the full script, return to Groups and tap Sync now.\n\nDetails: " + detail;
+    }
+
+    private void reportCloudError(Exception error, String operation) {
+        String detail = conciseError(error);
+        if (isDatabaseSchemaError(detail)) {
+            schemaSetupRequired = true;
+            accountSyncStatus = "Database setup needed — run supabase/schema.sql.";
+            if (TAB_GROUPS.equals(currentTab)) render();
+            showCloudError(databaseSetupMessage(operation, detail));
+        } else {
+            showCloudError(operation + ": " + detail);
+        }
     }
 
     private void performCloud(String progressMessage, CloudAction action) {
@@ -1118,7 +1219,19 @@ public final class MainActivity extends Activity {
                     refreshGroups();
                 });
             } catch (Exception error) {
-                runOnUiThread(() -> { groupLoading = false; showCloudError(error.getMessage()); render(); });
+                String detail = conciseError(error);
+                boolean missingSchema = isDatabaseSchemaError(detail);
+                String message = missingSchema ? databaseSetupMessage("Group actions", detail)
+                        : progressMessage.replace("…", " failed") + ": " + detail;
+                runOnUiThread(() -> {
+                    groupLoading = false;
+                    if (missingSchema) {
+                        schemaSetupRequired = true;
+                        accountSyncStatus = "Database setup needed — run supabase/schema.sql.";
+                    }
+                    showCloudError(message);
+                    render();
+                });
             }
         });
     }
@@ -1145,13 +1258,21 @@ public final class MainActivity extends Activity {
             } catch (Exception error) {
                 if (mine != null) mine.cancel(true);
                 if (discover != null) discover.cancel(true);
+                String detail = conciseError(error);
+                boolean missingSchema = isDatabaseSchemaError(detail);
+                String message = missingSchema ? databaseSetupMessage("Group loading", detail)
+                        : error instanceof TimeoutException
+                        ? "Signed in successfully. Group loading took over 8 seconds; tap Groups to retry."
+                        : "Signed in successfully, but groups could not load: " + detail;
                 runOnUiThread(() -> {
                     groupLoading = false;
+                    if (missingSchema) {
+                        schemaSetupRequired = true;
+                        accountSyncStatus = "Database setup needed — run supabase/schema.sql.";
+                    }
                     if (TAB_GROUPS.equals(currentTab)) {
                         render();
-                        showCloudError(error instanceof TimeoutException
-                                ? "Signed in successfully. Group loading took over 8 seconds; tap Groups to retry."
-                                : "Signed in successfully, but groups could not load. Check your connection and retry.");
+                        showCloudError(message);
                     }
                 });
             }
@@ -1201,8 +1322,18 @@ public final class MainActivity extends Activity {
                     new AlertDialog.Builder(this).setTitle(groupName + " leaderboard").setView(scroll).setPositiveButton("Done", null).show();
                 });
             } catch (Exception error) {
+                String detail = conciseError(error);
                 String message = leaderboardErrorMessage(error);
-                runOnUiThread(() -> { groupLoading = false; showCloudError(message); });
+                boolean missingSchema = isDatabaseSchemaError(detail);
+                runOnUiThread(() -> {
+                    groupLoading = false;
+                    if (missingSchema) {
+                        schemaSetupRequired = true;
+                        accountSyncStatus = "Database setup needed — run supabase/schema.sql.";
+                        render();
+                    }
+                    showCloudError(message);
+                });
             }
         });
     }
@@ -1210,11 +1341,10 @@ public final class MainActivity extends Activity {
     private String leaderboardErrorMessage(Exception error) {
         String detail = conciseError(error);
         String lower = detail.toLowerCase(java.util.Locale.ROOT);
-        if (lower.contains("productive_focus_ms") || lower.contains("schema cache")
-                || lower.contains("pgrst200") || lower.contains("relationship between")) {
-            return "Leaderboard database setup may be out of date: " + detail
-                    + ". Run the latest supabase/schema.sql in Supabase SQL Editor, then retry. The exact server detail is shown above.";
+        if (lower.contains("failed to parse order") || lower.contains("parse order")) {
+            return "Supabase rejected the leaderboard sort query. This is a query-format issue, not a missing-table error; update EarnTime to the latest build. Details: " + detail;
         }
+        if (isDatabaseSchemaError(detail)) return databaseSetupMessage("Leaderboard loading", detail);
         return "Leaderboard could not load: " + detail;
     }
 
@@ -1245,7 +1375,9 @@ public final class MainActivity extends Activity {
                     new AlertDialog.Builder(this).setTitle(memberName + "'s shared apps")
                             .setMessage(details.toString()).setPositiveButton("Done", null).show();
                 });
-            } catch (Exception error) { runOnUiThread(() -> { groupLoading = false; showCloudError(error.getMessage()); }); }
+            } catch (Exception error) {
+                runOnUiThread(() -> { groupLoading = false; reportCloudError(error, "Shared app categories could not load"); });
+            }
         });
     }
 
@@ -1259,7 +1391,9 @@ public final class MainActivity extends Activity {
                     groupLoading = false;
                     shareGroupInvite(groupName, code);
                 });
-            } catch (Exception error) { runOnUiThread(() -> { groupLoading = false; showCloudError(error.getMessage()); }); }
+            } catch (Exception error) {
+                runOnUiThread(() -> { groupLoading = false; reportCloudError(error, "Could not load group invite"); });
+            }
         });
     }
 
@@ -1307,8 +1441,12 @@ public final class MainActivity extends Activity {
                     inviteJoinInFlight = false;
                     groupLoading = false;
                     render();
-                    showCloudError("Could not join this group: " + conciseError(error)
-                            + ". The invite is still available in Groups.");
+                    if (isDatabaseSchemaError(conciseError(error))) {
+                        reportCloudError(error, "Could not join this group");
+                    } else {
+                        showCloudError("Could not join this group: " + conciseError(error)
+                                + ". The invite is still available in Groups.");
+                    }
                 });
             }
         });
@@ -1346,7 +1484,14 @@ public final class MainActivity extends Activity {
                 boolean retry = groupAppsSyncRetryRequested;
                 groupAppsSyncRetryRequested = false;
                 if (!errorMessage.isEmpty() && TAB_GROUPS.equals(currentTab)) {
-                    showCloudError("Shared app categories could not sync: " + errorMessage);
+                    boolean missingSchema = isDatabaseSchemaError(errorMessage);
+                    if (missingSchema) {
+                        schemaSetupRequired = true;
+                        accountSyncStatus = "Database setup needed — run supabase/schema.sql.";
+                        render();
+                    }
+                    showCloudError(missingSchema ? databaseSetupMessage("App-category sharing", errorMessage)
+                            : "Shared app categories could not sync: " + errorMessage);
                 }
                 if (retry) syncSharedAppsToGroups();
             });
@@ -1355,7 +1500,31 @@ public final class MainActivity extends Activity {
 
     private void showCloudError(String message) {
         String safe = message == null || message.trim().isEmpty() ? "Please try again." : message;
+        if (isDatabaseSchemaError(safe)) {
+            if (isFinishing()) return;
+            new AlertDialog.Builder(this)
+                    .setTitle("Supabase database setup needed")
+                    .setMessage(safe)
+                    .setPositiveButton("Open setup SQL", (dialog, which) -> openSupabaseSchema())
+                    .setNegativeButton("Close", null)
+                    .show();
+            return;
+        }
         Toast.makeText(this, safe, Toast.LENGTH_LONG).show();
+    }
+
+    private void openSupabaseSchema() {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(SUPABASE_SCHEMA_URL)));
+        } catch (Exception error) {
+            Toast.makeText(this, "Open supabase/schema.sql from the EarnTime repository, then run it in Supabase SQL Editor.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private String escapeHtml(String value) {
+        if (value == null) return "";
+        return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                .replace("\"", "&quot;").replace("'", "&#39;");
     }
 
     private void renderSettings(LinearLayout page) {
@@ -1719,8 +1888,8 @@ public final class MainActivity extends Activity {
     private String getVersionName() {
         try {
             String version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-            return version == null ? "1.0.9" : version;
-        } catch (PackageManager.NameNotFoundException ignored) { return "1.0.9"; }
+            return version == null ? "1.0.10" : version;
+        } catch (PackageManager.NameNotFoundException ignored) { return "1.0.10"; }
     }
 
     private Button smallStepButton(String label) {

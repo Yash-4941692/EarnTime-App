@@ -124,9 +124,20 @@ final class SupabaseRepository {
         call("/rest/v1/rpc/join_private_group", "POST", body, true, true);
     }
 
+    void leaveGroup(String groupId) throws Exception {
+        JSONObject body = new JSONObject(); body.put("p_group_id", groupId);
+        call("/rest/v1/rpc/leave_earntime_group", "POST", body, true, true);
+    }
+
+    void deleteGroup(String groupId) throws Exception {
+        JSONObject body = new JSONObject(); body.put("p_group_id", groupId);
+        call("/rest/v1/rpc/delete_earntime_group", "POST", body, true, true);
+    }
+
     JSONArray leaderboard(String groupId) throws Exception {
         String path = "/rest/v1/group_members?select=user_id,profiles!inner(display_name,productive_focus_ms)"
-                + "&group_id=eq." + encode(groupId) + "&order=profiles.productive_focus_ms.desc&limit=50";
+                + "&group_id=eq." + encode(groupId)
+                + "&order=profiles(productive_focus_ms).desc&limit=50";
         return array(call(path, "GET", null, true, false));
     }
 
@@ -177,8 +188,14 @@ final class SupabaseRepository {
         if (status < 200 || status >= 300) {
             if (status == 401 && authenticated && refreshSession()) return call(path, method, body, true, minimal);
             String detail = text;
-            try { detail = new JSONObject(text).optString("message", new JSONObject(text).optString("msg", text)); }
-            catch (Exception ignored) { }
+            try {
+                JSONObject errorBody = new JSONObject(text);
+                String code = errorBody.optString("code", "");
+                String message = errorBody.optString("message", errorBody.optString("msg", text));
+                String hint = errorBody.optString("hint", "");
+                detail = (code.isEmpty() ? "" : code + ": ") + message;
+                if (!hint.isEmpty()) detail += " (" + hint + ")";
+            } catch (Exception ignored) { }
             throw new IllegalStateException("Supabase request failed (" + status + "): " + detail);
         }
         if (text.trim().isEmpty()) return new JSONObject();

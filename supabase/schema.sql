@@ -1,4 +1,6 @@
--- Run once in Supabase Dashboard > SQL Editor for EarnTime's Google-authenticated groups.
+-- REQUIRED INSTALL: run this entire file, in order, in Supabase Dashboard > SQL Editor.
+-- It creates account backup sync, groups, app-sharing, and productive leaderboard objects.
+-- Safe to re-run after partial or previous installs.
 create extension if not exists pgcrypto;
 
 create table if not exists public.profiles (
@@ -285,10 +287,65 @@ $$;
 revoke all on function public.join_private_group(text) from public;
 grant execute on function public.join_private_group(text) to authenticated;
 
+create or replace function public.leave_earntime_group(p_group_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if auth.uid() is null then raise exception 'Sign in required'; end if;
+  if exists (
+    select 1 from public.groups where id = p_group_id and created_by = auth.uid()
+  ) then
+    raise exception 'Group creators must delete their group instead of leaving it';
+  end if;
+  delete from public.group_members where group_id = p_group_id and user_id = auth.uid();
+  if not found then raise exception 'You are not a member of this group'; end if;
+  return;
+end;
+$$;
+revoke all on function public.leave_earntime_group(uuid) from public;
+grant execute on function public.leave_earntime_group(uuid) to authenticated;
+
+create or replace function public.delete_earntime_group(p_group_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if auth.uid() is null then raise exception 'Sign in required'; end if;
+  delete from public.groups where id = p_group_id and created_by = auth.uid();
+  if not found then raise exception 'Only the group creator can delete this group'; end if;
+  return;
+end;
+$$;
+revoke all on function public.delete_earntime_group(uuid) from public;
+grant execute on function public.delete_earntime_group(uuid) to authenticated;
+
 -- Expose only identity and the productive-focus score to clients; legacy total_on_ms is private.
 revoke select, insert, update on public.profiles from anon, authenticated;
 grant select (id, display_name, productive_focus_ms) on public.profiles to authenticated;
 grant select, insert on public.groups to authenticated;
 grant select, insert on public.group_members to authenticated;
+
+do $verify_earntime_schema$
+begin
+  if to_regclass('public.profiles') is null
+      or to_regclass('public.earntime_state') is null
+      or to_regclass('public.groups') is null
+      or to_regclass('public.group_members') is null
+      or to_regclass('public.group_app_rules') is null
+      or to_regprocedure('public.sync_earntime_state(jsonb,bigint)') is null
+      or to_regprocedure('public.sync_earntime_productive_profile(text,bigint)') is null
+      or to_regprocedure('public.sync_earntime_group_apps(uuid,jsonb)') is null
+      or to_regprocedure('public.join_private_group(text)') is null
+      or to_regprocedure('public.leave_earntime_group(uuid)') is null
+      or to_regprocedure('public.delete_earntime_group(uuid)') is null then
+    raise exception 'EarnTime schema install incomplete: a required table or RPC is missing';
+  end if;
+end;
+$verify_earntime_schema$;
 
 notify pgrst, 'reload schema';
