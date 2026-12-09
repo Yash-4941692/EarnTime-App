@@ -100,7 +100,7 @@ final class StudyInviteNotifications {
     static void cancelBackgroundWork(Context context) {
         WorkManager manager = WorkManager.getInstance(context.getApplicationContext());
         manager.cancelUniqueWork(IMMEDIATE_WORK);
-        manager.cancelUniquePeriodicWork(PERIODIC_WORK);
+        manager.cancelUniqueWork(PERIODIC_WORK);
     }
 
     static synchronized boolean notifyStudyInviteIfNew(Context context, JSONObject invitation) {

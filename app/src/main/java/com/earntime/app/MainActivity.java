@@ -898,7 +898,7 @@ public final class MainActivity extends Activity {
 
     private void maybePromptForStudyNotifications() {
         if (!TAB_GROUPS.equals(currentTab) || cloud == null || !cloud.isSignedIn()
-                || Build.VERSION.SDK_INT < 33
+                || accessibilityRecoveryDialogVisible || isFinishing() || Build.VERSION.SDK_INT < 33
                 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return;
         android.content.SharedPreferences prefs = getSharedPreferences("earntime_study_notifications", MODE_PRIVATE);
         if (prefs.getBoolean("notification_intro_prompt_shown", false)) return;
