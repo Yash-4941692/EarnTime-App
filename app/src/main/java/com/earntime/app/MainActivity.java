@@ -106,6 +106,8 @@ public final class MainActivity extends Activity {
     private boolean groupAppsSyncRetryRequested;
     private boolean studyInviteCheckInFlight;
     private boolean studyInviteDialogVisible;
+    private boolean accessibilityRecoveryDialogVisible;
+    private boolean accessibilityRecoveryPromptShown;
     private long lastStudyInviteCheckAt;
     private JSONArray queuedStudyInvites = new JSONArray();
     private int nextStudyInviteIndex;
@@ -152,8 +154,7 @@ public final class MainActivity extends Activity {
         store = EarnTimeStore.getInstance(this);
         cloud = new SupabaseRepository(this);
         cloudExecutor = Executors.newFixedThreadPool(4);
-        EarnTimePushNotifications.initializeFirebase(this);
-        EarnTimePushNotifications.createNotificationChannel(this);
+        StudyInviteNotifications.createNotificationChannel(this);
         GoogleSignInOptions.Builder signInBuilder = new GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN).requestEmail();
         if (!BuildConfig.GOOGLE_WEB_CLIENT_ID.isEmpty()) signInBuilder.requestIdToken(BuildConfig.GOOGLE_WEB_CLIENT_ID);
         GoogleSignInOptions signInOptions = signInBuilder.build();
@@ -171,6 +172,10 @@ public final class MainActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         handleInviteIntent(intent);
+        if (intent != null && "com.earntime.app.RESTORE_ACCESSIBILITY".equals(intent.getAction())) {
+            accessibilityRecoveryPromptShown = false;
+            maybeShowAccessibilityRecoveryPrompt();
+        }
         if (intent != null && intent.hasExtra("study_invite_id")) {
             lastStudyInviteCheckAt = 0L;
             intent.removeExtra("study_invite_id");
@@ -181,14 +186,14 @@ public final class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
-        if (store != null) render();
+        StudyInviteNotifications.setMainActivityVisible(true);
+        if (store != null) {
+            render();
+            maybeShowAccessibilityRecoveryPrompt();
+        }
+        StudyInviteNotifications.syncBackgroundWork(this, cloud, store != null && store.trackingEnabled());
         if (cloud != null && cloud.isSignedIn()) {
             syncSharedAccount(false);
-            if (EarnTimePushNotifications.notificationsAllowed(this)) {
-                EarnTimePushNotifications.registerTokenForSignedInDevice(this, cloud, store, cloudExecutor);
-            } else {
-                EarnTimePushNotifications.unregisterDeviceIfNotificationsDisabled(this, cloud, store, cloudExecutor);
-            }
             Intent activeIntent = getIntent();
             if (activeIntent != null && activeIntent.hasExtra("study_invite_id")) {
                 lastStudyInviteCheckAt = 0L;
@@ -201,16 +206,19 @@ public final class MainActivity extends Activity {
             autoUpdateCheckStarted = true;
             checkForAppUpdate(false);
         }
+        if (TAB_GROUPS.equals(currentTab)) uiHandler.postDelayed(this::maybePromptForStudyNotifications, 450L);
         uiHandler.removeCallbacks(uiTicker);
         uiHandler.post(uiTicker);
     }
 
     @Override protected void onPause() {
+        StudyInviteNotifications.setMainActivityVisible(false);
         uiHandler.removeCallbacks(uiTicker);
         super.onPause();
     }
 
     @Override protected void onDestroy() {
+        StudyInviteNotifications.setMainActivityVisible(false);
         if (cloudExecutor != null) cloudExecutor.shutdownNow();
         super.onDestroy();
     }
@@ -245,7 +253,8 @@ public final class MainActivity extends Activity {
                         groupLoading = false;
                         render();
                         Toast.makeText(this, "Signed in with Google", Toast.LENGTH_SHORT).show();
-                        EarnTimePushNotifications.registerTokenForSignedInDevice(this, cloud, store, cloudExecutor);
+                        StudyInviteNotifications.syncBackgroundWork(this, cloud, store.trackingEnabled());
+                        uiHandler.postDelayed(this::maybePromptForStudyNotifications, 450L);
                         // Reconcile account data; a link recipient is joined as soon as sign-in completes.
                         syncSharedAccount(true);
                         if (!pendingInviteCode.isEmpty()) acceptPendingGroupInvite();
@@ -267,10 +276,11 @@ public final class MainActivity extends Activity {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode != REQUEST_STUDY_NOTIFICATIONS) return;
         if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-            EarnTimePushNotifications.registerTokenForSignedInDevice(this, cloud, store, cloudExecutor);
-            Toast.makeText(this, "Study notifications are enabled on this phone.", Toast.LENGTH_LONG).show();
+            StudyInviteNotifications.syncBackgroundWork(this, cloud, store != null && store.trackingEnabled());
+            Toast.makeText(this, "Alerts are on. EarnTime checks for study nudges in the background; Android may delay delivery.", Toast.LENGTH_LONG).show();
         } else {
-            Toast.makeText(this, "You can still see study invitations in EarnTime. Enable notifications later in Android settings.", Toast.LENGTH_LONG).show();
+            StudyInviteNotifications.syncBackgroundWork(this, cloud, store != null && store.trackingEnabled());
+            Toast.makeText(this, "In-app study invitations still work. Enable alerts later in Android settings.", Toast.LENGTH_LONG).show();
         }
         if (TAB_GROUPS.equals(currentTab)) render();
     }
@@ -415,6 +425,7 @@ public final class MainActivity extends Activity {
                 return;
             }
             Toast.makeText(this, turnOn ? "EarnTime is on. Your enabled time is counting." : "EarnTime paused. No tracking or blocking while off.", Toast.LENGTH_LONG).show();
+            StudyInviteNotifications.syncBackgroundWork(this, cloud, store.trackingEnabled());
             syncSharedAccount(true);
             render();
         });
@@ -469,12 +480,17 @@ public final class MainActivity extends Activity {
         LinearLayout access = panel();
         LinearLayout.LayoutParams accessLp = match(); accessLp.topMargin = dp(16); page.addView(access, accessLp);
         boolean enabled = isAccessibilityEnabled();
-        access.addView(text(enabled ? "PROTECTION IS ON" : "ONE LAST SETUP STEP", 11, enabled ? mint : gold, true));
+        boolean accessWasLost = !enabled && store.trackingEnabled();
+        access.addView(text(enabled ? "PROTECTION IS ON" : accessWasLost ? "TRACKING PAUSED · ACCESS NEEDED" : "ONE LAST SETUP STEP",
+                11, enabled ? mint : gold, true));
         TextView accessCopy = text(enabled
                 ? "EarnTime monitors the foreground app and blocks restricted apps when your balance runs out."
-                : "Allow EarnTime's app-time monitor to count foreground use and show focus overlays.", 13, muted, false);
+                : accessWasLost
+                    ? "Android Accessibility access is off, so EarnTime is not counting or blocking. Restore the app-time monitor in Accessibility settings."
+                    : "Allow EarnTime's app-time monitor to count foreground use and show focus overlays.", 13, muted, false);
         LinearLayout.LayoutParams copyLp = wrap(); copyLp.topMargin = dp(7); access.addView(accessCopy, copyLp);
-        Button accessAction = pillButton(enabled ? "Review access" : "Enable access", enabled ? surfaceLight : mint);
+        Button accessAction = pillButton(enabled ? "Review access" : accessWasLost ? "Restore access" : "Enable access",
+                enabled ? surfaceLight : mint);
         LinearLayout.LayoutParams accessButtonLp = wrap(); accessButtonLp.topMargin = dp(11); access.addView(accessAction, accessButtonLp);
         accessAction.setOnClickListener(v -> showAccessDisclosure());
     }
@@ -749,20 +765,13 @@ public final class MainActivity extends Activity {
                 Toast.makeText(this, "Please wait for the shared-wallet sync and group-sharing update to finish before signing out.", Toast.LENGTH_LONG).show();
                 return;
             }
-            String signingOutUser = cloud.userId();
-            String signingOutDevice = store.deviceId();
             groupLoading = true;
             render();
             cloudExecutor.execute(() -> {
-                try {
-                    if (EarnTimePushNotifications.hasRegistration(this, signingOutUser, signingOutDevice)) {
-                        cloud.unregisterStudyPushToken(signingOutDevice);
-                    }
-                } catch (Exception ignored) { }
-                EarnTimePushNotifications.clearRegistration(this);
                 cloud.signOut();
                 runOnUiThread(() -> {
                     groupLoading = false;
+                    StudyInviteNotifications.syncBackgroundWork(this, cloud, store.trackingEnabled());
                     if (googleSignInClient != null) googleSignInClient.signOut();
                     joinedGroups = new JSONArray(); discoverGroups = new JSONArray(); render();
                 });
@@ -837,21 +846,24 @@ public final class MainActivity extends Activity {
     }
 
     private void renderStudyNotificationAccess(LinearLayout page) {
-        boolean allowed = EarnTimePushNotifications.notificationsAllowed(this);
-        boolean configured = EarnTimePushNotifications.isFirebaseConfigured();
+        boolean allowed = StudyInviteNotifications.notificationsAllowed(this);
+        boolean signedIn = cloud != null && cloud.isSignedIn();
         LinearLayout card = panel();
         card.addView(text("STUDY NUDGE ALERTS", 10, mint, true));
         String note = !allowed
-                ? "Allow alerts on this phone to receive a friend's study nudge when EarnTime is closed. Each friend must enable alerts on their own phone."
-                : configured
-                    ? "Notifications are enabled on this phone. Friends who enable them can receive your study nudges outside the app."
-                    : "Android permission is on, but Firebase push configuration is missing from this build. In-app study invitations still work.";
+                ? "Allow alerts so EarnTime can notify you when a group friend nudges you to study. In-app invitations still work if you say no."
+                : !signedIn
+                    ? "Sign in to receive group study invitations. No Firebase project or push-service setup is required."
+                    : "Alerts are on. EarnTime checks for new group nudges in the background about every 15 minutes; Android may defer delivery for battery saving. No Firebase is required.";
         TextView detail = text(note, 12, white, false);
         LinearLayout.LayoutParams detailLp = wrap(); detailLp.topMargin = dp(7); card.addView(detail, detailLp);
-        Button notifications = pillButton(!allowed ? "Enable notifications" : configured ? "Manage notifications" : "Push setup needed",
+        Button notifications = pillButton(allowed ? "Manage notification settings" : "Enable notifications",
                 allowed ? surfaceLight : mint);
         LinearLayout.LayoutParams buttonLp = wrap(); buttonLp.topMargin = dp(9); card.addView(notifications, buttonLp);
-        notifications.setOnClickListener(v -> requestStudyNotificationAccess());
+        notifications.setOnClickListener(v -> {
+            if (StudyInviteNotifications.notificationsAllowed(this)) openNotificationSettings();
+            else requestStudyNotificationAccess();
+        });
         LinearLayout.LayoutParams cardLp = match(); cardLp.bottomMargin = dp(13); page.addView(card, cardLp);
     }
 
@@ -866,9 +878,9 @@ public final class MainActivity extends Activity {
             }
             new AlertDialog.Builder(this)
                     .setTitle("Get study nudges from friends?")
-                    .setMessage("Allow EarnTime notifications so a friend can reach you with a study invitation even when the app is closed. You can still use in-app invitations if you choose not to allow alerts.")
+                    .setMessage("Allow EarnTime to check for new group invitations in the background and show an alert. Android checks periodically and may delay alerts to save battery. This works without Firebase, and in-app invitations remain available if you decline.")
                     .setNegativeButton("Not now", null)
-                    .setPositiveButton("Continue", (dialog, which) -> {
+                    .setPositiveButton("Allow alerts", (dialog, which) -> {
                         getSharedPreferences("earntime_study_notifications", MODE_PRIVATE).edit()
                                 .putBoolean("notification_permission_asked", true).apply();
                         requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQUEST_STUDY_NOTIFICATIONS);
@@ -876,20 +888,22 @@ public final class MainActivity extends Activity {
                     .show();
             return;
         }
-        if (!EarnTimePushNotifications.notificationsAllowed(this)) {
+        if (!StudyInviteNotifications.notificationsAllowed(this)) {
             openNotificationSettings();
             return;
         }
-        if (!EarnTimePushNotifications.isFirebaseConfigured()) {
-            new AlertDialog.Builder(this)
-                    .setTitle("Push setup is not finished")
-                    .setMessage("This APK needs Firebase Android app values, and the Supabase project needs the FCM service-account secret and send-study-notification function. In-app study invitations remain available until push setup is completed.")
-                    .setPositiveButton("OK", null)
-                    .show();
-            return;
-        }
-        EarnTimePushNotifications.registerTokenForSignedInDevice(this, cloud, store, cloudExecutor);
-        Toast.makeText(this, "This phone can receive study notifications.", Toast.LENGTH_SHORT).show();
+        StudyInviteNotifications.syncBackgroundWork(this, cloud, store != null && store.trackingEnabled());
+        Toast.makeText(this, "Alerts are enabled. EarnTime will check for new study nudges in the background; Android may delay delivery.", Toast.LENGTH_LONG).show();
+    }
+
+    private void maybePromptForStudyNotifications() {
+        if (!TAB_GROUPS.equals(currentTab) || cloud == null || !cloud.isSignedIn()
+                || Build.VERSION.SDK_INT < 33
+                || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return;
+        android.content.SharedPreferences prefs = getSharedPreferences("earntime_study_notifications", MODE_PRIVATE);
+        if (prefs.getBoolean("notification_intro_prompt_shown", false)) return;
+        prefs.edit().putBoolean("notification_intro_prompt_shown", true).apply();
+        requestStudyNotificationAccess();
     }
 
     private void openNotificationSettings() {
@@ -999,7 +1013,7 @@ public final class MainActivity extends Activity {
     private void confirmStudyInvite(String groupId, String recipientId, String recipientName, String groupName) {
         new AlertDialog.Builder(this)
                 .setTitle("Invite " + recipientName + "?")
-                .setMessage("Send a study nudge in " + groupName + "? It appears in EarnTime, and a push alert is sent if your friend has enabled notifications on their phone.")
+                .setMessage("Send a study nudge in " + groupName + "? It will appear in EarnTime. If your friend enabled notifications, EarnTime checks for it in the background and shows an alert; Android may delay delivery, and no Firebase setup is needed.")
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Send invite", (dialog, which) -> sendStudyInvite(groupId, recipientId, recipientName))
                 .show();
@@ -1011,27 +1025,9 @@ public final class MainActivity extends Activity {
         if (TAB_GROUPS.equals(currentTab)) render();
         cloudExecutor.execute(() -> {
             try {
-                JSONObject invitation = cloud.sendStudyInvite(groupId, recipientId);
-                String inviteId = invitation.optString("invite_id", "");
-                String statusMessage;
-                try {
-                    JSONObject push = cloud.sendStudyInviteNotification(inviteId);
-                    int queuedDevices = push.optInt("sent", 0);
-                    if (queuedDevices > 0) {
-                        statusMessage = "Study nudge sent to " + recipientName + " (" + queuedDevices + " phone"
-                                + (queuedDevices == 1 ? "" : "s") + ").";
-                    } else if (push.optInt("failed", 0) > 0) {
-                        statusMessage = "In-app study invite sent, but the push alert could not reach "
-                                + recipientName + "'s registered phone. They can still see it in EarnTime.";
-                    } else {
-                        statusMessage = "In-app study invite sent. " + recipientName
-                                + " needs notifications enabled on a phone to receive an alert.";
-                    }
-                } catch (Exception pushError) {
-                    statusMessage = "In-app study invite sent. Push alerts need Firebase setup; "
-                            + recipientName + " will still see it in EarnTime.";
-                }
-                String completedMessage = statusMessage;
+                cloud.sendStudyInvite(groupId, recipientId);
+                String completedMessage = "Study nudge sent to " + recipientName
+                        + ". EarnTime will alert them if notifications are enabled; Android may delay background delivery. The invite is saved in EarnTime either way.";
                 runOnUiThread(() -> {
                     groupLoading = false;
                     if (TAB_GROUPS.equals(currentTab)) render();
@@ -1121,6 +1117,7 @@ public final class MainActivity extends Activity {
                     showCloudError("Study invite response failed: " + errorText);
                     return;
                 }
+                StudyInviteNotifications.dismissStudyInviteNotification(this, inviteId);
                 if (accept) {
                     currentTab = TAB_HOME;
                     render();
@@ -2443,6 +2440,30 @@ public final class MainActivity extends Activity {
         return EarnTimeStore.hasMonitoringPermission(this);
     }
 
+    private void maybeShowAccessibilityRecoveryPrompt() {
+        if (store == null) return;
+        if (isAccessibilityEnabled()) {
+            accessibilityRecoveryPromptShown = false;
+            StudyInviteNotifications.clearAccessibilityRecoveryNotification(this);
+            return;
+        }
+        if (!store.trackingEnabled() || accessibilityRecoveryPromptShown
+                || accessibilityRecoveryDialogVisible || isFinishing()) return;
+        accessibilityRecoveryPromptShown = true;
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("EarnTime access needs restoring")
+                .setMessage("Android Accessibility access for EarnTime is off. Time tracking and app blocking are paused until it is turned back on. Open Android Accessibility settings and enable EarnTime app time monitor. EarnTime cannot re-enable this access automatically; display-over-other-apps permission cannot replace it and is not required for EarnTime's accessibility overlay.")
+                .setPositiveButton("Open Accessibility settings", (shown, which) -> {
+                    try { startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); }
+                    catch (Exception ignored) { showCloudError("Android Accessibility settings could not be opened."); }
+                })
+                .setNegativeButton("Not now", null)
+                .create();
+        dialog.setOnDismissListener(shown -> accessibilityRecoveryDialogVisible = false);
+        accessibilityRecoveryDialogVisible = true;
+        dialog.show();
+    }
+
     private void showAccessDisclosure() {
         new AlertDialog.Builder(this)
                 .setTitle("Why EarnTime needs Accessibility")
@@ -2456,14 +2477,17 @@ public final class MainActivity extends Activity {
     private void goTo(String tab) {
         currentTab = tab;
         render();
-        if (TAB_GROUPS.equals(tab)) refreshGroups();
+        if (TAB_GROUPS.equals(tab)) {
+            refreshGroups();
+            uiHandler.postDelayed(this::maybePromptForStudyNotifications, 450L);
+        }
     }
 
     private String getVersionName() {
         try {
             String version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-            return version == null ? "1.0.14" : version;
-        } catch (PackageManager.NameNotFoundException ignored) { return "1.0.14"; }
+            return version == null ? "1.0.16" : version;
+        } catch (PackageManager.NameNotFoundException ignored) { return "1.0.16"; }
     }
 
     private Button smallStepButton(String label) {

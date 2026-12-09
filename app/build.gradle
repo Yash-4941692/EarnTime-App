@@ -8,10 +8,6 @@ if (localPropsFile.exists()) localPropsFile.withInputStream { localProps.load(it
 def supabaseUrl = System.getenv('SUPABASE_URL') ?: localProps.getProperty('SUPABASE_URL', '')
 def supabaseAnonKey = System.getenv('SUPABASE_ANON_KEY') ?: localProps.getProperty('SUPABASE_ANON_KEY', '')
 def googleWebClientId = System.getenv('GOOGLE_WEB_CLIENT_ID') ?: localProps.getProperty('GOOGLE_WEB_CLIENT_ID', '')
-def firebaseApiKey = System.getenv('FIREBASE_API_KEY') ?: localProps.getProperty('FIREBASE_API_KEY', '')
-def firebaseAppId = System.getenv('FIREBASE_APP_ID') ?: localProps.getProperty('FIREBASE_APP_ID', '')
-def firebaseProjectId = System.getenv('FIREBASE_PROJECT_ID') ?: localProps.getProperty('FIREBASE_PROJECT_ID', '')
-def firebaseSenderId = System.getenv('FIREBASE_SENDER_ID') ?: localProps.getProperty('FIREBASE_SENDER_ID', '')
 def buildStringField = { String value -> groovy.json.JsonOutput.toJson(value) }
 
 android {
@@ -22,16 +18,12 @@ android {
         applicationId 'com.earntime.app'
         minSdk 26
         targetSdk 35
-        versionCode 16
-        versionName '1.0.15'
+        versionCode 17
+        versionName '1.0.16'
         buildConfigField 'String', 'UPDATE_MANIFEST_URL', buildStringField('https://github.com/Yash-4941692/EarnTime-App/raw/refs/heads/arena/d7e325e1-earntime-app/handoff/update.json')
         buildConfigField 'String', 'SUPABASE_URL', buildStringField(supabaseUrl)
         buildConfigField 'String', 'SUPABASE_ANON_KEY', buildStringField(supabaseAnonKey)
         buildConfigField 'String', 'GOOGLE_WEB_CLIENT_ID', buildStringField(googleWebClientId)
-        buildConfigField 'String', 'FIREBASE_API_KEY', buildStringField(firebaseApiKey)
-        buildConfigField 'String', 'FIREBASE_APP_ID', buildStringField(firebaseAppId)
-        buildConfigField 'String', 'FIREBASE_PROJECT_ID', buildStringField(firebaseProjectId)
-        buildConfigField 'String', 'FIREBASE_SENDER_ID', buildStringField(firebaseSenderId)
     }
 
     buildFeatures { buildConfig true }
@@ -58,5 +50,5 @@ android {
 
 dependencies {
     implementation 'com.google.android.gms:play-services-auth:21.3.0'
-    implementation 'com.google.firebase:firebase-messaging:24.1.0'
+    implementation 'androidx.work:work-runtime:2.9.1'
 }

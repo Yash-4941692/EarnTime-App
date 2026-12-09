@@ -108,6 +108,7 @@ public final class EarnTimeAccessibilityService extends AccessibilityService {
 
     @Override public void onServiceConnected() {
         super.onServiceConnected();
+        StudyInviteNotifications.clearAccessibilityRecoveryNotification(this);
         store = EarnTimeStore.getInstance(this);
         cloud = new SupabaseRepository(this);
         cloudExecutor = Executors.newSingleThreadExecutor();
@@ -174,6 +175,13 @@ public final class EarnTimeAccessibilityService extends AccessibilityService {
 
     @Override public void onInterrupt() { }
 
+    @Override public boolean onUnbind(Intent intent) {
+        if (store != null && store.trackingEnabled() && !EarnTimeStore.hasMonitoringPermission(this)) {
+            StudyInviteNotifications.showAccessibilityRecoveryNotification(this);
+        }
+        return super.onUnbind(intent);
+    }
+
     @Override public void onDestroy() {
         handler.removeCallbacks(ticker);
         if (cloudExecutor != null) cloudExecutor.shutdownNow();
@@ -181,7 +189,12 @@ public final class EarnTimeAccessibilityService extends AccessibilityService {
             try { unregisterReceiver(screenReceiver); } catch (Exception ignored) { }
             screenReceiverRegistered = false;
         }
-        if (store != null) store.clearActive(SystemClock.elapsedRealtime());
+        if (store != null) {
+            store.clearActive(SystemClock.elapsedRealtime());
+            if (store.trackingEnabled() && !EarnTimeStore.hasMonitoringPermission(this)) {
+                StudyInviteNotifications.showAccessibilityRecoveryNotification(this);
+            }
+        }
         removeBlocker();
         super.onDestroy();
     }

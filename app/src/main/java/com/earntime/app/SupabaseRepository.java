@@ -170,30 +170,6 @@ final class SupabaseRepository {
         return call("/rest/v1/rpc/send_earntime_study_invite", "POST", request, true, false);
     }
 
-    void registerStudyPushToken(String deviceId, String fcmToken) throws Exception {
-        if (deviceId == null || deviceId.trim().isEmpty() || fcmToken == null || fcmToken.trim().isEmpty()) {
-            throw new IllegalArgumentException("A device ID and notification token are required.");
-        }
-        JSONObject request = new JSONObject();
-        request.put("p_device_id", deviceId);
-        request.put("p_fcm_token", fcmToken);
-        call("/rest/v1/rpc/register_earntime_study_push_token", "POST", request, true, false);
-    }
-
-    void unregisterStudyPushToken(String deviceId) throws Exception {
-        if (deviceId == null || deviceId.trim().isEmpty()) return;
-        JSONObject request = new JSONObject();
-        request.put("p_device_id", deviceId);
-        call("/rest/v1/rpc/unregister_earntime_study_push_token", "POST", request, true, false);
-    }
-
-    JSONObject sendStudyInviteNotification(String inviteId) throws Exception {
-        if (inviteId == null || inviteId.trim().isEmpty()) throw new IllegalArgumentException("Study invitation ID is required.");
-        JSONObject request = new JSONObject();
-        request.put("invite_id", inviteId);
-        return call("/functions/v1/send-study-notification", "POST", request, true, false);
-    }
-
     JSONArray pendingStudyInvites() throws Exception {
         return array(call("/rest/v1/rpc/list_earntime_study_invites", "POST", new JSONObject(), true, false));
     }
